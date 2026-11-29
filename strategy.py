@@ -1,0 +1,265 @@
+"""
+Lógica de señales del agente. Sin red, sin APIs: solo pandas.
+Se puede testear con datos sintéticos (ver test_strategy.py).
+"""
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass, asdict
+from typing import Optional
+
+import numpy as np
+import pandas as pd
+
+
+# ---------------------------------------------------------------- indicadores
+def ema(s: pd.Series, n: int) -> pd.Series:
+    return s.ewm(span=n, adjust=False).mean()
+
+
+def rsi(close: pd.Series, n: int = 14) -> pd.Series:
+    delta = close.diff()
+    up = delta.clip(lower=0).ewm(alpha=1 / n, adjust=False).mean()
+    down = (-delta.clip(upper=0)).ewm(alpha=1 / n, adjust=False).mean()
+    rs = up / down.replace(0, np.nan)
+    return (100 - 100 / (1 + rs)).fillna(50)
+
+
+def atr(df: pd.DataFrame, n: int = 14) -> pd.Series:
+    prev = df["close"].shift()
+    tr = pd.concat(
+        [df["high"] - df["low"], (df["high"] - prev).abs(), (df["low"] - prev).abs()],
+        axis=1,
+    ).max(axis=1)
+    return tr.ewm(alpha=1 / n, adjust=False).mean()
+
+
+def session_vwap(df: pd.DataFrame) -> pd.Series:
+    """VWAP que se reinicia cada día (índice datetime en hora de NY)."""
+    tp = (df["high"] + df["low"] + df["close"]) / 3
+    day = df.index.date
+    pv = (tp * df["volume"]).groupby(day).cumsum()
+    vol = df["volume"].groupby(day).cumsum()
+    return pv / vol.replace(0, np.nan)
+
+
+def add_indicators(df: pd.DataFrame) -> pd.DataFrame:
+    out = df.copy()
+    out["ema9"] = ema(out["close"], 9)
+    out["ema21"] = ema(out["close"], 21)
+    out["vwap"] = session_vwap(out)
+    out["rsi"] = rsi(out["close"])
+    out["atr"] = atr(out)
+    out["vol_avg"] = out["volume"].rolling(20).mean()
+    return out
+
+
+# ---------------------------------------------------------------- señales
+@dataclass
+class Signal:
+    symbol: str
+    side: str            # "CALL" o "PUT"
+    time: str
+    price: float
+    stop: float          # stop en el subyacente
+    target: float        # target en el subyacente (2R)
+    reasons: list
+
+    def to_dict(self):
+        return asdict(self)
+
+
+def daily_bias(daily: pd.DataFrame, n: int = 20) -> str:
+    """'bull' si cierra sobre la EMA20 diaria y la EMA sube; 'bear' al revés."""
+    if daily is None or len(daily) < n + 2:
+        return "neutral"
+    e = ema(daily["close"], n)
+    last, prev = e.iloc[-1], e.iloc[-3]
+    c = daily["close"].iloc[-1]
+    if c > last and last > prev:
+        return "bull"
+    if c < last and last < prev:
+        return "bear"
+    return "neutral"
+
+
+def intraday_regime(df: pd.DataFrame) -> str:
+    """Régimen de SPY: sobre VWAP y EMA9>EMA21 = bull."""
+    r = df.iloc[-1]
+    if r.close > r.vwap and r.ema9 > r.ema21:
+        return "bull"
+    if r.close < r.vwap and r.ema9 < r.ema21:
+        return "bear"
+    return "neutral"
+
+
+def check_signal(
+    symbol: str,
+    bars: pd.DataFrame,
+    cfg: dict,
+    bias: str = "neutral",
+    market_regime: str = "neutral",
+) -> Optional[Signal]:
+    """
+    Evalúa la última vela CERRADA. Devuelve Signal o None.
+
+    CALL si TODO se cumple:
+      - cruce EMA9 > EMA21 en las últimas `cross_lookback` velas
+        o recuperó el VWAP en la última vela con EMA9 > EMA21
+      - precio sobre VWAP
+      - RSI entre rsi_call_min y rsi_call_max (momentum sin estar sobrecomprado)
+      - volumen de la vela >= vol_mult * promedio 20
+      - tendencia diaria no bajista (si require_daily_bias)
+      - SPY no bajista (filtro de mercado)
+    PUT es el espejo.
+    """
+    df = add_indicators(bars)
+    if len(df) < 30:
+        return None
+    r, p = df.iloc[-1], df.iloc[-2]
+    lb = cfg["cross_lookback"]
+    window = df.iloc[-(lb + 1):]
+    diff = (window["ema9"] - window["ema21"]).values
+    crossed_up = bool((diff[:-1] <= 0).any() and diff[-1] > 0)
+    crossed_dn = bool((diff[:-1] >= 0).any() and diff[-1] < 0)
+    reclaim_vwap = p.close <= p.vwap and r.close > r.vwap
+    lose_vwap = p.close >= p.vwap and r.close < r.vwap
+    vol_ok = r.vol_avg > 0 and r.volume >= cfg["vol_mult"] * r.vol_avg
+    ts = str(df.index[-1])
+
+    def build(side, reasons):
+        a = r.atr * cfg["atr_stop_mult"]
+        if side == "CALL":
+            stop = min(r.close - a, r.vwap - 0.1 * r.atr)
+            risk = r.close - stop
+            target = r.close + cfg["reward_risk"] * risk
+        else:
+            stop = max(r.close + a, r.vwap + 0.1 * r.atr)
+            risk = stop - r.close
+            target = r.close - cfg["reward_risk"] * risk
+        return Signal(symbol, side, ts, round(r.close, 2), round(stop, 2),
+                      round(target, 2), reasons)
+
+    # ---- CALL
+    if (
+        (crossed_up or (reclaim_vwap and r.ema9 > r.ema21))
+        and r.close > r.vwap
+        and cfg["rsi_call_min"] <= r.rsi <= cfg["rsi_call_max"]
+        and vol_ok
+        and not (cfg["require_daily_bias"] and bias == "bear")
+        and market_regime != "bear"
+    ):
+        why = ["cruce EMA9>21" if crossed_up else "recuperó VWAP",
+               f"RSI {r.rsi:.0f}", f"vol {r.volume / r.vol_avg:.1f}x",
+               f"diario {bias}", f"SPY {market_regime}"]
+        return build("CALL", why)
+
+    # ---- PUT
+    if (
+        (crossed_dn or (lose_vwap and r.ema9 < r.ema21))
+        and r.close < r.vwap
+        and cfg["rsi_put_min"] <= r.rsi <= cfg["rsi_put_max"]
+        and vol_ok
+        and not (cfg["require_daily_bias"] and bias == "bull")
+        and market_regime != "bull"
+    ):
+        why = ["cruce EMA9<21" if crossed_dn else "perdió VWAP",
+               f"RSI {r.rsi:.0f}", f"vol {r.volume / r.vol_avg:.1f}x",
+               f"diario {bias}", f"SPY {market_regime}"]
+        return build("PUT", why)
+    return None
+
+
+# ---------------------------------------------------------------- contrato
+@dataclass
+class ContractPick:
+    occ_symbol: str
+    strike: float
+    expiration: str
+    dte: int
+    bid: float
+    ask: float
+    mid: float
+    spread_pct: float
+    delta: Optional[float]
+    theta_day_usd: Optional[float]
+    iv: Optional[float]
+    breakeven: float
+    breakeven_move_pct: float
+    expected_move_pct: Optional[float]
+    contracts: int
+    max_loss_usd: float
+
+
+def pick_contract(candidates: list, side: str, spot: float, cfg: dict) -> Optional[ContractPick]:
+    """
+    candidates: lista de dicts con
+      occ_symbol, strike, expiration (date), dte, bid, ask, delta, theta, iv
+    Filtra por DTE, delta y spread; elige el delta más cercano a target_delta.
+    """
+    tgt = cfg["target_delta"]
+    best, best_d = None, 9
+    for c in candidates:
+        bid, ask = c.get("bid") or 0, c.get("ask") or 0
+        if bid <= 0 or ask <= 0 or ask < bid:
+            continue
+        mid = (bid + ask) / 2
+        spread_pct = (ask - bid) / mid
+        if spread_pct > cfg["max_spread_pct"]:
+            continue
+        if not (cfg["dte_min"] <= c["dte"] <= cfg["dte_max"]):
+            continue
+        if mid > cfg["max_premium"]:
+            continue
+        d = c.get("delta")
+        if d is not None:
+            ad = abs(d)
+            if not (cfg["delta_min"] <= ad <= cfg["delta_max"]):
+                continue
+            dist = abs(ad - tgt)
+        else:
+            # sin greeks: usa moneyness como proxy (ATM / un poco ITM)
+            m = (spot - c["strike"]) / spot if side == "CALL" else (c["strike"] - spot) / spot
+            if not (-0.02 <= m <= 0.04):
+                continue
+            dist = abs(m - 0.01) * 10
+        if dist < best_d:
+            best, best_d = (c, mid, spread_pct), dist
+    if not best:
+        return None
+
+    c, mid, spread_pct = best
+    be = c["strike"] + mid if side == "CALL" else c["strike"] - mid
+    be_move = (be - spot) / spot if side == "CALL" else (spot - be) / spot
+    iv = c.get("iv")
+    exp_move = iv * math.sqrt(c["dte"] / 365) if iv else None
+    loss_per = mid * 100 * cfg["option_stop_pct"]
+    budget = cfg["account_size"] * cfg["risk_per_trade_pct"]
+    n = int(budget // loss_per) if loss_per > 0 else 0
+    theta = c.get("theta")
+    return ContractPick(
+        occ_symbol=c["occ_symbol"], strike=c["strike"], expiration=str(c["expiration"]),
+        dte=c["dte"], bid=round(c["bid"], 2), ask=round(c["ask"], 2), mid=round(mid, 2),
+        spread_pct=round(spread_pct * 100, 1),
+        delta=round(c["delta"], 2) if c.get("delta") is not None else None,
+        theta_day_usd=round(theta * 100, 2) if theta is not None else None,
+        iv=round(iv * 100, 1) if iv else None,
+        breakeven=round(be, 2), breakeven_move_pct=round(be_move * 100, 2),
+        expected_move_pct=round(exp_move * 100, 2) if exp_move else None,
+        contracts=n, max_loss_usd=round(n * loss_per, 2),
+    )
+
+
+# ---------------------------------------------------------------- forward test
+def resolve_outcome(sig: dict, highs_lows_after: pd.DataFrame) -> Optional[str]:
+    """¿Tocó primero target o stop? Conservador: si ambos en la misma vela => STOP."""
+    for _, b in highs_lows_after.iterrows():
+        if sig["side"] == "CALL":
+            hit_stop, hit_tgt = b.low <= sig["stop"], b.high >= sig["target"]
+        else:
+            hit_stop, hit_tgt = b.high >= sig["stop"], b.low <= sig["target"]
+        if hit_stop:
+            return "STOP"
+        if hit_tgt:
+            return "TARGET"
+    return None

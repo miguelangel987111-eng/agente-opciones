@@ -1,0 +1,47 @@
+name: Agente de opciones
+
+on:
+  schedule:
+    # 13:35 UTC = 9:35 NY en horario de verano · 14:35 UTC = 9:35 NY en invierno.
+    # El agente solo sigue el que cae cerca de la apertura y se apaga solo a las 3:30 pm NY.
+    - cron: "35 13 * * 1-5"
+    - cron: "35 14 * * 1-5"
+  workflow_dispatch:   # botón "Run workflow" = prueba de conexión
+
+permissions:
+  contents: write
+
+concurrency:
+  group: agente-opciones
+  cancel-in-progress: false
+
+jobs:
+  correr:
+    runs-on: ubuntu-latest
+    timeout-minutes: 358
+    env:
+      ALPACA_API_KEY: ${{ secrets.ALPACA_API_KEY }}
+      ALPACA_SECRET_KEY: ${{ secrets.ALPACA_SECRET_KEY }}
+      TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+      TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+      PYTHONUNBUFFERED: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -r requirements.txt
+      - name: Prueba
+        if: github.event_name == 'workflow_dispatch'
+        run: python test_strategy.py && python agent.py --once
+      - name: Sesión de mercado
+        if: github.event_name == 'schedule'
+        run: python agent.py --session
+      - name: Guardar señales y chat
+        if: always()
+        run: |
+          git config user.name "agente-opciones"
+          git config user.email "agente@users.noreply.github.com"
+          git add -f signals.csv chat_id.txt 2>/dev/null || true
+          git diff --cached --quiet || (git commit -m "Señales $(date -u +%F)" && git push)

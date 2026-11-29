@@ -1,0 +1,15 @@
+# Agente de alertas de opciones
+
+Robot que vigila el mercado de lunes a viernes (6:35 am – 12:30 pm hora de California), detecta setups de **CALL** o **PUT**, escoge el contrato y te manda la alerta por **Telegram**. **No ejecuta órdenes**: tú decides y compras en Robinhood.
+
+Corre gratis en GitHub Actions (`.github/workflows/agente.yml`). Las llaves van en *Settings → Secrets and variables → Actions*:
+
+- `ALPACA_API_KEY`
+- `ALPACA_SECRET_KEY`
+- `TELEGRAM_BOT_TOKEN`
+
+Cada señal queda en `signals.csv`, marcada TARGET o STOP según lo que toque primero. En Telegram, durante el horario de mercado: `/estado`, `/reporte`.
+
+Los ajustes (capital, riesgo, watchlist, DTE, delta) están en el bloque `CONFIG` de `agent.py`.
+
+No es una recomendación de inversión.
