@@ -209,39 +209,32 @@ def send(msg: str):
 
 
 def format_alert(sig, pick):
-    arrow = "🟢 CALL" if sig.side == "CALL" else "🔴 PUT"
+    emoji = "🟢" if sig.side == "CALL" else "🔴"
+    if not pick:
+        return (f"{emoji} {sig.symbol} {sig.side} — setup, pero ningún contrato cumple tus reglas "
+                f"(prima ≤ ${CONFIG['max_premium']}, spread, delta). PASA.")
+    letter = sig.side[0]
+    exp = "vence HOY" if pick.dte == 0 else f"vence {pick.expiration[5:].replace('-', '/')} ({pick.dte}d)"
+    n = max(pick.contracts, 1)
     lines = [
-        f"{arrow}  {sig.symbol} @ {sig.price}",
-        f"Setup: {', '.join(sig.reasons)}",
-        f"Stop subyacente: {sig.stop} | Target: {sig.target} (2R)",
+        f"{emoji} {sig.symbol} {pick.strike:g}{letter}  —  {exp}",
+        f"Compra a ${pick.mid:.2f}  (límite máx ${pick.ask:.2f})",
+        f"Cantidad: {n} contrato(s)  ·  sal si la opción baja a ${pick.mid * (1 - CONFIG['option_stop_pct']):.2f}",
+        "",
+        f"{sig.symbol} está en {sig.price}  ·  stop {sig.stop}  ·  target {sig.target}",
+        f"Por qué: {', '.join(sig.reasons)}",
+        f"Delta {pick.delta} · theta {pick.theta_day_usd} $/día · IV {pick.iv}% · spread {pick.spread_pct}%",
+        f"Breakeven al vencer: {pick.breakeven} ({pick.breakeven_move_pct}% de movimiento)",
     ]
-    if pick:
-        lines += [
-            "",
-            f"Contrato: {sig.symbol} {pick.strike:g}{sig.side[0]} {pick.expiration} ({pick.dte}DTE)",
-            f"Bid/Ask: {pick.bid}/{pick.ask} (spread {pick.spread_pct}%) | Mid {pick.mid}",
-            f"Delta {pick.delta} | Theta {pick.theta_day_usd} $/día | IV {pick.iv}%",
-            f"Breakeven al venc.: {pick.breakeven} (necesita {pick.breakeven_move_pct}%)",
-        ]
-        if pick.expected_move_pct:
-            lines.append(f"Movimiento esperado por IV: ±{pick.expected_move_pct}%")
-            if pick.breakeven_move_pct > pick.expected_move_pct * 0.8:
-                lines.append("⚠️ Breakeven cerca/encima del movimiento esperado: prima cara")
-        lines += [
-            f"Tamaño: {pick.contracts} contrato(s) | Stop opción -{int(CONFIG['option_stop_pct']*100)}%"
-            f" ≈ pérdida máx ${pick.max_loss_usd}",
-        ]
-        if pick.contracts == 0:
-            one = pick.mid * 100 * CONFIG["option_stop_pct"]
-            pct = one / CONFIG["account_size"] * 100
-            lines.append(f"⚠️ 1 contrato arriesga ${one:.0f} = {pct:.1f}% de la cuenta "
-                         f"(tu límite es {CONFIG['risk_per_trade_pct']*100:.1f}%). "
-                         "Pasa o busca un ticker más barato.")
-    else:
-        lines.append("\nNo hay contrato que cumpla filtros (DTE/delta/spread). PASA.")
-    if pick and pick.dte == 0:
-        lines.append("⏱ 0DTE: si a las 12:00 pm NY no se ha movido a tu favor, sal. El theta se acelera.")
-    lines.append("\nNo es recomendación. Revisa earnings y noticias antes de entrar.")
+    if pick.expected_move_pct and pick.breakeven_move_pct > pick.expected_move_pct * 0.8:
+        lines.append("⚠️ Prima cara: necesita moverse más de lo que el mercado espera.")
+    if pick.contracts == 0:
+        one = pick.mid * 100 * CONFIG["option_stop_pct"]
+        lines.append(f"⚠️ 1 contrato arriesga ${one:.0f}, más que tu límite de "
+                     f"${CONFIG['account_size'] * CONFIG['risk_per_trade_pct']:.0f}.")
+    if pick.dte == 0:
+        lines.append("⏱ Si a las 9:00 am (hora CA) no se ha movido a tu favor, sal.")
+    lines.append("No es recomendación. Revisa noticias antes de entrar.")
     return "\n".join(lines)
 
 
