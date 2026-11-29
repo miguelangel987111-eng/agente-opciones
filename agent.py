@@ -323,6 +323,56 @@ def update_outcomes(bars_by_sym):
             w.writerows(rows)
 
 
+def exit_watch(intraday, state):
+    """Vigila las señales abiertas de hoy y avisa cuándo salir de la ola."""
+    if not SIGNALS_CSV.exists():
+        return
+    today = datetime.now(NY).date()
+    flags = state.setdefault("exit_flags", {})
+    for r in csv.DictReader(SIGNALS_CSV.open()):
+        if r["outcome"] or r["symbol"] not in intraday:
+            continue
+        t = pd.Timestamp(r["time"])
+        if t.date() != today:
+            continue
+        msgs = exit_messages(r, add_indicators(intraday[r["symbol"]]), t,
+                             flags.setdefault(r["time"] + r["symbol"], set()))
+        for m in msgs:
+            send(m)
+
+
+def exit_messages(r, df, t, done: set):
+    """Reglas de salida. `done` guarda qué avisos ya se mandaron (uno de cada uno)."""
+    after = df[df.index > t]
+    if after.empty:
+        return []
+    last = after.iloc[-1]
+    call = r["side"] == "CALL"
+    entry, stop = float(r["price"]), float(r["stop"])
+    risk = abs(entry - stop) or 1e-9
+    gain_r = ((last.close - entry) if call else (entry - last.close)) / risk
+    best_r = max(((after.high - entry) if call else (entry - after.low)) / risk)
+    tag = f"{r['symbol']} {r['side']} ({r['time'][11:16]} NY)"
+    out = []
+
+    def once(key, msg):
+        if key not in done:
+            done.add(key)
+            out.append(msg)
+
+    if best_r >= 1:
+        once("1r", f"🌊 {tag}: va +1R. Toma la mitad de ganancia y mueve tu stop mental a la entrada.")
+    lost_ema = last.close < last.ema9 if call else last.close > last.ema9
+    if best_r >= 1 and lost_ema:
+        once("ema", f"🚪 {tag}: la ola se está acabando (perdió la EMA9). Sal con lo que queda.")
+    lost_vwap = last.close < last.vwap if call else last.close > last.vwap
+    if best_r < 1 and lost_vwap:
+        once("vwap", f"⚠️ {tag}: perdió el VWAP antes de despegar. La idea se está debilitando, considera salir.")
+    if last.name.strftime("%H:%M") >= "12:00" and gain_r < 0.5:
+        once("time", f"⏱ {tag}: son las 12 NY y no se ha movido a tu favor. En 0DTE, sal: el theta te está comiendo.")
+    return out
+
+
 def report() -> str:
     out = []
     print_ = out.append
@@ -364,6 +414,7 @@ def scan(stock_c, opt_c, state):
         state["bias_day"] = today
         state["alerts_today"] = 0
 
+    exit_watch(intraday, state)     # avisos de salida antes de marcar resultados
     update_outcomes(intraday)
 
     mkt = intraday.get(CONFIG["market_symbol"])
