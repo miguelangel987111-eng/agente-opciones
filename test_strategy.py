@@ -3,7 +3,9 @@ from datetime import date, timedelta
 import numpy as np
 import pandas as pd
 
-from agent import CONFIG
+from agent import CONFIG as _C
+CONFIG = dict(_C, dte_min=7, dte_max=21, delta_min=0.45, delta_max=0.65, target_delta=0.55,
+              max_premium=15.0, account_size=5000, risk_per_trade_pct=0.015, option_stop_pct=0.40)
 from strategy import check_signal, pick_contract, resolve_outcome, daily_bias
 
 
@@ -71,6 +73,12 @@ def test_contract():
     assert p.occ_symbol == "X1", p
     assert p.contracts == int(5000 * 0.015 // (2.05 * 100 * 0.4))
     print("contrato ok:", p)
+    # estilo 0DTE barato con la config real
+    c0 = [{"occ_symbol": "SPY0", "strike": 101, "expiration": date.today(), "dte": 0, "bid": 0.45, "ask": 0.48, "delta": 0.30, "theta": -0.25, "iv": 0.18},
+          {"occ_symbol": "SPYexp", "strike": 100, "expiration": date.today(), "dte": 0, "bid": 1.10, "ask": 1.15, "delta": 0.52, "theta": -0.5, "iv": 0.18}]
+    p0 = pick_contract(c0, "CALL", 100.6, _C)
+    assert p0.occ_symbol == "SPY0" and p0.contracts == 1, p0
+    print("0DTE ok:", p0.occ_symbol, p0.mid, "contratos", p0.contracts, "pérdida máx", p0.max_loss_usd)
 
 
 def test_outcome():

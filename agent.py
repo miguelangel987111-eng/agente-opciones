@@ -44,7 +44,8 @@ CONFIG = {
 
     # Horario (hora NY). Evita los primeros 15 min y la última media hora.
     "start_time": "09:45",
-    "end_time": "15:30",
+    "end_time": "15:30",          # el robot sigue vigilando (resolver señales) hasta aquí
+    "last_entry_time": "13:30",   # 0DTE: no más alertas nuevas después de 1:30 pm NY (10:30 am CA)
     "scan_every_sec": 60,
     "cooldown_min": 60,          # no repetir señal del mismo ticker en 60 min
 
@@ -57,17 +58,18 @@ CONFIG = {
     "atr_stop_mult": 1.2,
     "reward_risk": 2.0,
 
-    # Contrato: 7-21 DTE, delta ~0.55 => menos theta que 0DTE/semanales OTM
-    "dte_min": 7, "dte_max": 21,
-    "delta_min": 0.45, "delta_max": 0.65, "target_delta": 0.55,
-    "max_spread_pct": 0.08,
-    "max_premium": 15.0,         # $ por acción (=$1,500 por contrato)
+    # Contrato — estilo de Miguel: 0DTE (o lo más cercano), prima barata
+    "dte_min": 0, "dte_max": 2,
+    "delta_min": 0.20, "delta_max": 0.45, "target_delta": 0.30,
+    "max_spread_pct": 0.10,
+    "max_premium": 0.80,         # $ por acción (= $80 por contrato máximo)
 
-    # Riesgo (SUPUESTO: cuenta de $5,000 — cámbialo)
-    "account_size": 5000,
-    "risk_per_trade_pct": 0.015, # 1.5% de la cuenta por trade
-    "option_stop_pct": 0.40,     # sales si la opción pierde 40%
-    "max_alerts_per_day": 6,
+    # Riesgo — cuenta de $1,000
+    "account_size": 1000,
+    "risk_per_trade_pct": 0.03,  # máx $30 de pérdida por trade
+    "option_stop_pct": 0.50,     # 0DTE: sales si la opción pierde 50%
+    "max_alerts_per_day": 4,
+    "max_trades_note": 3,        # recordatorio: máx 3 trades por día
 }
 # ====================================================================
 
@@ -237,6 +239,8 @@ def format_alert(sig, pick):
                          "Pasa o busca un ticker más barato.")
     else:
         lines.append("\nNo hay contrato que cumpla filtros (DTE/delta/spread). PASA.")
+    if pick and pick.dte == 0:
+        lines.append("⏱ 0DTE: si a las 12:00 pm NY no se ha movido a tu favor, sal. El theta se acelera.")
     lines.append("\nNo es recomendación. Revisa earnings y noticias antes de entrar.")
     return "\n".join(lines)
 
@@ -303,9 +307,11 @@ def update_outcomes(bars_by_sym):
             continue
         t = pd.Timestamp(r["time"])
         after = bars_by_sym[r["symbol"]]
-        after = after[after.index > t]
+        after = after[(after.index > t) & (after.index.date == t.date())]   # 0DTE: solo ese día
         sig = {"side": r["side"], "stop": float(r["stop"]), "target": float(r["target"])}
         res = resolve_outcome(sig, after)
+        if not res and t.date() < datetime.now(NY).date():
+            res = "CIERRE"                 # no tocó ni target ni stop: en 0DTE OTM casi siempre = pérdida
         if res:
             r["outcome"], r["resolved_at"] = res, datetime.now(NY).isoformat(timespec="minutes")
             changed = True
@@ -323,13 +329,14 @@ def report() -> str:
     if not SIGNALS_CSV.exists():
         return "Todavía no hay señales."
     df = pd.read_csv(SIGNALS_CSV)
-    done = df[df.outcome.isin(["TARGET", "STOP"])]
+    done = df[df.outcome.isin(["TARGET", "STOP", "CIERRE"])]
     print_(f"Señales: {len(df)} | resueltas: {len(done)} | abiertas: {len(df) - len(done)}")
     if len(done):
         wr = (done.outcome == "TARGET").mean()
         rr = CONFIG["reward_risk"]
         exp_r = wr * rr - (1 - wr)
         print_(f"Win rate: {wr:.0%} | Expectativa: {exp_r:+.2f}R por trade (en subyacente)")
+        print_(f"Stops: {(done.outcome == 'STOP').sum()} | Cierres sin llegar: {(done.outcome == 'CIERRE').sum()}")
         print_(f"Breakeven de win rate con {rr}R: {1 / (1 + rr):.0%}")
         print_(done.groupby(["symbol", "side"]).outcome.apply(
             lambda s: f"{(s == 'TARGET').mean():.0%} de {len(s)}").to_string())
@@ -374,6 +381,8 @@ def scan(stock_c, opt_c, state):
         state["last_bar"][sym] = last_bar
         if df.index[-1].date() != today:
             continue
+        if datetime.now(NY).strftime("%H:%M") > CONFIG["last_entry_time"]:
+            continue                       # ya no hay alertas nuevas, solo se resuelven las abiertas
         cd = state["cooldown"].get(sym)
         if cd and datetime.now(NY) < cd:
             continue

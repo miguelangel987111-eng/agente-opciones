@@ -232,7 +232,16 @@ def pick_contract(candidates: list, side: str, spot: float, cfg: dict) -> Option
     be = c["strike"] + mid if side == "CALL" else c["strike"] - mid
     be_move = (be - spot) / spot if side == "CALL" else (spot - be) / spot
     iv = c.get("iv")
-    exp_move = iv * math.sqrt(c["dte"] / 365) if iv else None
+    # movimiento esperado hasta el vencimiento, en días de mercado (0DTE = lo que queda del día)
+    if c["dte"] == 0:
+        from datetime import datetime
+        from zoneinfo import ZoneInfo
+        now = datetime.now(ZoneInfo("America/New_York"))
+        mins_left = max(30, (16 * 60) - (now.hour * 60 + now.minute))
+        days = min(1.0, mins_left / 390)
+    else:
+        days = c["dte"] * 5 / 7
+    exp_move = iv * math.sqrt(days / 252) if iv else None
     loss_per = mid * 100 * cfg["option_stop_pct"]
     budget = cfg["account_size"] * cfg["risk_per_trade_pct"]
     n = int(budget // loss_per) if loss_per > 0 else 0
