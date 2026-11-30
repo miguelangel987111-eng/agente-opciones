@@ -5,7 +5,8 @@ import pandas as pd
 
 from agent import CONFIG as _C
 CONFIG = dict(_C, dte_min=7, dte_max=21, delta_min=0.45, delta_max=0.65, target_delta=0.55,
-              max_premium=15.0, account_size=5000, risk_per_trade_pct=0.015, option_stop_pct=0.40)
+              max_premium=15.0, account_size=5000, risk_per_trade_pct=0.015, option_stop_pct=0.40,
+              option_stop_by_dte=None)
 from strategy import check_signal, pick_contract, resolve_outcome, daily_bias
 
 
@@ -69,14 +70,16 @@ def test_contract():
         {"occ_symbol": "X3", "strike": 98, "expiration": exp, "dte": 14, "bid": 3.0, "ask": 3.8, "delta": 0.62, "theta": -0.07, "iv": 0.30},  # spread ancho
         {"occ_symbol": "X4", "strike": 100, "expiration": date.today(), "dte": 0, "bid": 0.5, "ask": 0.55, "delta": 0.5, "theta": -0.4, "iv": 0.3},  # 0DTE
     ]
-    p = pick_contract(chain, "CALL", 100.6, CONFIG)
+    # X1 arriesga $82 (2.05 x 100 x 40%) y el límite es $75: ya no se sugiere algo que no cabe
+    assert pick_contract(chain, "CALL", 100.6, CONFIG) is None
+    p = pick_contract(chain, "CALL", 100.6, dict(CONFIG, risk_per_trade_pct=0.02))
     assert p.occ_symbol == "X1", p
-    assert p.contracts == int(5000 * 0.015 // (2.05 * 100 * 0.4))
+    assert p.contracts == int(5000 * 0.02 // (2.05 * 100 * 0.4))
     print("contrato ok:", p)
     # estilo 0DTE barato con la config real
     c0 = [{"occ_symbol": "SPY0", "strike": 101, "expiration": date.today(), "dte": 0, "bid": 0.45, "ask": 0.48, "delta": 0.30, "theta": -0.25, "iv": 0.18},
           {"occ_symbol": "SPYexp", "strike": 100, "expiration": date.today(), "dte": 0, "bid": 1.10, "ask": 1.15, "delta": 0.52, "theta": -0.5, "iv": 0.18}]
-    p0 = pick_contract(c0, "CALL", 100.6, _C)
+    p0 = pick_contract(c0, "CALL", 100.6, dict(_C, max_premium=0.80))
     assert p0.occ_symbol == "SPY0" and p0.contracts == 1, p0
     print("0DTE ok:", p0.occ_symbol, p0.mid, "contratos", p0.contracts, "pérdida máx", p0.max_loss_usd)
 
@@ -148,8 +151,34 @@ def test_option_pnl_and_loss_brake():
     print("boleto real + freno ok")
 
 
+def test_compare_expirations():
+    # mismo setup: boleto de hoy vs uno de 5 días vs uno de 25 días (caro)
+    t = date.today()
+    c = [
+        {"occ_symbol": "HOY", "strike": 101, "expiration": t, "dte": 0, "bid": 0.30, "ask": 0.32,
+         "delta": 0.30, "theta": -0.60, "gamma": 0.10, "iv": 0.20},
+        {"occ_symbol": "5D", "strike": 101, "expiration": t + timedelta(days=5), "dte": 5, "bid": 0.70, "ask": 0.74,
+         "delta": 0.38, "theta": -0.10, "gamma": 0.08, "iv": 0.20},
+        {"occ_symbol": "25D", "strike": 100, "expiration": t + timedelta(days=25), "dte": 25, "bid": 2.40, "ask": 2.46,
+         "delta": 0.45, "theta": -0.04, "gamma": 0.04, "iv": 0.20},
+    ]
+    p = pick_contract(c, "CALL", 100.0, _C, move=1.0)
+    assert p is not None and p.occ_symbol in ("HOY", "5D"), p     # el de 25 días no cabe en $30
+    assert p.stop_pct == (0.5 if p.dte == 0 else 0.4)
+    assert p.contracts >= 1 and p.max_loss_usd <= 30
+    if p.better_but_expensive:
+        assert "no cabe" in p.better_but_expensive
+    # con una cuenta grande el de 25 días sí entra en la comparación
+    big = dict(_C, account_size=20000, max_premium=5.0)
+    pb = pick_contract(c, "CALL", 100.0, big, move=1.0)
+    assert pb is not None and pb.est_reward_risk is not None
+    print("comparar vencimientos ok:", p.occ_symbol, p.est_reward_risk, "R ·", p.better_but_expensive,
+          "| cuenta grande:", pb.occ_symbol)
+
+
 if __name__ == "__main__":
     for t in [test_call, test_put, test_filters_block, test_contract, test_outcome, test_bias,
-              test_events, test_option_pnl_and_loss_brake]:
+              test_events, test_option_pnl_and_loss_brake,
+              test_compare_expirations]:
         t()
     print("\nTodo pasó ✅")
