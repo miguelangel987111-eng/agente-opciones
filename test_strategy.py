@@ -176,9 +176,30 @@ def test_compare_expirations():
           "| cuenta grande:", pb.occ_symbol)
 
 
+def test_a_plus_rule():
+    import tempfile, agent
+    from pathlib import Path
+    from types import SimpleNamespace
+    agent.SIGNALS_CSV = Path(tempfile.mkdtemp()) / "signals.csv"
+    agent.send = lambda m: None
+    day = date(2026, 12, 2)           # sin noticias
+    good = SimpleNamespace(est_reward_risk=2.4)
+    assert agent.is_a_plus(good, day)
+    assert not agent.is_a_plus(SimpleNamespace(est_reward_risk=1.5), day)
+    assert not agent.is_a_plus(good, date(2026, 12, 4))    # día de empleo
+    unlocked, n, _ = agent.a_plus_unlocked()
+    assert not unlocked and n == 0                          # se gana con 50 señales
+    rows = [{"time": "2026-11-01T10:00", "outcome": "TARGET", "opt_pnl_usd": "10"}] * 50
+    agent.write_signals(rows)
+    assert agent.a_plus_unlocked()[0]
+    agent.write_signals([dict(r, opt_pnl_usd="-10") for r in rows])
+    assert not agent.a_plus_unlocked()[0]                   # 50 señales pero perdiendo: no
+    print("regla A+ ok")
+
+
 if __name__ == "__main__":
     for t in [test_call, test_put, test_filters_block, test_contract, test_outcome, test_bias,
               test_events, test_option_pnl_and_loss_brake,
-              test_compare_expirations]:
+              test_compare_expirations, test_a_plus_rule]:
         t()
     print("\nTodo pasó ✅")
