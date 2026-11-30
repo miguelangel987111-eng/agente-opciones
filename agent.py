@@ -31,6 +31,7 @@ import requests
 
 from strategy import (check_signal, daily_bias, intraday_regime, add_indicators,
                       pick_contract, resolve_outcome)
+import events
 
 NY = ZoneInfo("America/New_York")
 HERE = Path(__file__).parent
@@ -69,6 +70,12 @@ CONFIG = {
     "risk_per_trade_pct": 0.03,  # máx $30 de pérdida por trade
     "option_stop_pct": 0.50,     # 0DTE: sales si la opción pierde 50%
     "max_alerts_per_day": 4,
+    "max_losses_per_day": 2,     # después de 2 pérdidas el agente deja de mandar alertas ese día
+
+    # Noticias (ver events.py)
+    "event_morning_start": "10:30",   # día de empleo/CPI: primera alerta a las 10:30 NY (7:30 CA)
+    "event_block_before_min": 120,    # Fed a las 2 pm NY: nada nuevo desde 2 horas antes
+    "event_block_after_min": 60,      # ...ni hasta 1 hora después
     "max_trades_note": 3,        # recordatorio: máx 3 trades por día
 }
 # ====================================================================
@@ -134,6 +141,37 @@ def closed_only(df: pd.DataFrame, minutes=5) -> pd.DataFrame:
 
 
 OCC = re.compile(r"^([A-Z]+)(\d{6})([CP])(\d{8})$")
+CA = ZoneInfo("America/Los_Angeles")
+
+
+def ca(t) -> str:
+    """Hora NY (datetime.time) -> texto en hora de California."""
+    d = datetime.combine(date.today(), t, tzinfo=NY).astimezone(CA)
+    return d.strftime("%-I:%M %p").lower()
+
+
+def option_bids(opt_client, occs):
+    """Precio al que podrías VENDER ahora (bid) de cada contrato. Conservador a propósito."""
+    from alpaca.data.requests import OptionLatestQuoteRequest
+    from alpaca.data.enums import OptionsFeed
+    if not occs:
+        return {}
+    q = opt_client.get_option_latest_quote(
+        OptionLatestQuoteRequest(symbol_or_symbols=list(occs), feed=OptionsFeed(OPT_FEED)))
+    return {k: v.bid_price for k, v in q.items() if v is not None}
+
+
+def intrinsic(occ: str, underlying_close: float) -> float:
+    """Valor de un contrato vencido: lo que vale 'adentro' al cierre, o cero."""
+    m = OCC.match(occ)
+    strike = int(m.group(4)) / 1000
+    if m.group(3) == "C":
+        return max(0.0, underlying_close - strike)
+    return max(0.0, strike - underlying_close)
+
+
+def occ_expiration(occ: str) -> date:
+    return datetime.strptime(OCC.match(occ).group(2), "%y%m%d").date()
 
 
 def get_chain(opt_client, symbol, side, spot):
@@ -234,6 +272,10 @@ def format_alert(sig, pick):
                      f"${CONFIG['account_size'] * CONFIG['risk_per_trade_pct']:.0f}.")
     if pick.dte == 0:
         lines.append("⏱ Si a las 9:00 am (hora CA) no se ha movido a tu favor, sal.")
+    now_t = datetime.now(NY).time()
+    for t, n in events.intraday_events(datetime.now(NY).date()):
+        if t > now_t:
+            lines.append(f"📰 HOY {n} a las {ca(t)} (hora CA). Sal ANTES de esa hora.")
     lines.append("No es recomendación. Revisa noticias antes de entrar.")
     return "\n".join(lines)
 
@@ -272,48 +314,110 @@ def handle_commands(state):
 
 # ------------------------------------------------------------ log / forward test
 FIELDS = ["time", "symbol", "side", "price", "stop", "target", "reasons",
-          "contract", "mid", "delta", "contracts", "outcome", "resolved_at"]
+          "contract", "mid", "delta", "contracts", "outcome", "resolved_at",
+          "opt_exit", "opt_pnl_pct", "opt_pnl_usd"]
+LOSSES = ("STOP", "STOP_OPCION")
+
+
+def read_signals():
+    """Lee signals.csv llenando columnas nuevas si el archivo es de una versión vieja."""
+    if not SIGNALS_CSV.exists():
+        return []
+    rows = list(csv.DictReader(SIGNALS_CSV.open()))
+    for r in rows:
+        for k in FIELDS:
+            r[k] = r.get(k) or ""
+    return rows
+
+
+def write_signals(rows):
+    with SIGNALS_CSV.open("w", newline="") as f:
+        w = csv.DictWriter(f, fieldnames=FIELDS, extrasaction="ignore")
+        w.writeheader()
+        w.writerows(rows)
+
+
+def is_loss(r) -> bool:
+    """Pérdida = el boleto perdió plata. Si no hay precio del boleto, usa el resultado de la acción."""
+    if r.get("opt_pnl_pct") not in ("", None):
+        return float(r["opt_pnl_pct"]) < 0
+    return r.get("outcome") in LOSSES or r.get("outcome") == "CIERRE"
+
+
+def losses_today(today: date) -> int:
+    return sum(1 for r in read_signals()
+               if r["outcome"] and pd.Timestamp(r["time"]).date() == today and is_loss(r))
 
 
 def log_signal(sig, pick):
-    new = not SIGNALS_CSV.exists()
-    with SIGNALS_CSV.open("a", newline="") as f:
-        w = csv.DictWriter(f, fieldnames=FIELDS)
-        if new:
-            w.writeheader()
-        w.writerow({
+    rows = read_signals()
+    rows.append({
             "time": sig.time, "symbol": sig.symbol, "side": sig.side, "price": sig.price,
             "stop": sig.stop, "target": sig.target, "reasons": "; ".join(sig.reasons),
             "contract": pick.occ_symbol if pick else "", "mid": pick.mid if pick else "",
             "delta": pick.delta if pick else "", "contracts": pick.contracts if pick else "",
             "outcome": "", "resolved_at": "",
+            "opt_exit": "", "opt_pnl_pct": "", "opt_pnl_usd": "",
         })
+    write_signals(rows)
 
 
-def update_outcomes(bars_by_sym):
-    if not SIGNALS_CSV.exists():
+def _close_option(r, exit_price):
+    """Guarda cuánto ganó o perdió el BOLETO (no la acción)."""
+    entry = float(r["mid"])
+    n = max(int(float(r["contracts"] or 0)), 1)
+    r["opt_exit"] = round(exit_price, 2)
+    r["opt_pnl_pct"] = round((exit_price - entry) / entry * 100, 1) if entry > 0 else ""
+    r["opt_pnl_usd"] = round((exit_price - entry) * 100 * n, 2)
+
+
+def update_outcomes(bars_by_sym, opt_client=None):
+    rows = read_signals()
+    if not rows:
         return
-    rows = list(csv.DictReader(SIGNALS_CSV.open()))
+    today = datetime.now(NY).date()
+    open_today = [r for r in rows if not r["outcome"] and r["contract"] and r["mid"]
+                  and pd.Timestamp(r["time"]).date() == today]
+    bids = {}
+    if opt_client and open_today:
+        try:
+            bids = option_bids(opt_client, {r["contract"] for r in open_today})
+        except Exception as e:
+            print("Error precio de opciones:", e)
+
     changed = False
     for r in rows:
         if r["outcome"] or r["symbol"] not in bars_by_sym:
             continue
         t = pd.Timestamp(r["time"])
-        after = bars_by_sym[r["symbol"]]
-        after = after[(after.index > t) & (after.index.date == t.date())]   # 0DTE: solo ese día
+        bars = bars_by_sym[r["symbol"]]
+        after = bars[(bars.index > t) & (bars.index.date == t.date())]   # 0DTE: solo ese día
         sig = {"side": r["side"], "stop": float(r["stop"]), "target": float(r["target"])}
         res = resolve_outcome(sig, after)
-        if not res and t.date() < datetime.now(NY).date():
+        bid = bids.get(r["contract"])
+        has_opt = bool(r["contract"] and r["mid"])
+        # el boleto tocó tu stop de -50% antes que la acción tocara su stop
+        if not res and bid is not None and has_opt and \
+                bid <= float(r["mid"]) * (1 - CONFIG["option_stop_pct"]):
+            res = "STOP_OPCION"
+        if not res and t.date() < today:
             res = "CIERRE"                 # no tocó ni target ni stop: en 0DTE OTM casi siempre = pérdida
-        if res:
-            r["outcome"], r["resolved_at"] = res, datetime.now(NY).isoformat(timespec="minutes")
-            changed = True
-            send(f"{'✅' if res == 'TARGET' else '❌'} {r['symbol']} {r['side']} de {r['time'][:16]} → {res}")
+        if not res:
+            continue
+        r["outcome"], r["resolved_at"] = res, datetime.now(NY).isoformat(timespec="minutes")
+        if has_opt:
+            day_bars = bars[bars.index.date == t.date()]
+            if occ_expiration(r["contract"]) <= t.date() and t.date() < today and not day_bars.empty:
+                _close_option(r, intrinsic(r["contract"], float(day_bars["close"].iloc[-1])))
+            elif bid is not None:
+                _close_option(r, bid)
+        changed = True
+        money = (f" · boleto {float(r['opt_pnl_pct']):+.0f}% ({float(r['opt_pnl_usd']):+.0f} $)"
+                 if r["opt_pnl_pct"] != "" else "")
+        good = not is_loss(r)
+        send(f"{'✅' if good else '❌'} {r['symbol']} {r['side']} de {r['time'][:16]} → {res}{money}")
     if changed:
-        with SIGNALS_CSV.open("w", newline="") as f:
-            w = csv.DictWriter(f, fieldnames=FIELDS)
-            w.writeheader()
-            w.writerows(rows)
+        write_signals(rows)
 
 
 def exit_watch(intraday, state):
@@ -322,7 +426,7 @@ def exit_watch(intraday, state):
         return
     today = datetime.now(NY).date()
     flags = state.setdefault("exit_flags", {})
-    for r in csv.DictReader(SIGNALS_CSV.open()):
+    for r in read_signals():
         if r["outcome"] or r["symbol"] not in intraday:
             continue
         t = pd.Timestamp(r["time"])
@@ -383,6 +487,15 @@ def report() -> str:
         print_(f"Breakeven de win rate con {rr}R: {1 / (1 + rr):.0%}")
         print_(done.groupby(["symbol", "side"]).outcome.apply(
             lambda s: f"{(s == 'TARGET').mean():.0%} de {len(s)}").to_string())
+        opt = done[pd.to_numeric(done.get("opt_pnl_pct"), errors="coerce").notna()] \
+            if "opt_pnl_pct" in done else done.iloc[0:0]
+        if len(opt):
+            pnl = pd.to_numeric(opt.opt_pnl_pct)
+            usd = pd.to_numeric(opt.opt_pnl_usd)
+            print_(f"\n💵 Con el precio real del boleto ({len(opt)} señales):")
+            print_(f"Ganadoras: {(pnl > 0).mean():.0%} | promedio {pnl.mean():+.0f}% por boleto")
+            print_(f"Total si las hubieras tomado todas: {usd.sum():+.0f} $")
+            print_("(Precios aproximados del feed gratis; la verdad final es tu historial de Robinhood.)")
         if len(done) < 50:
             print_("\n⚠️ Menos de 50 señales resueltas: la muestra no prueba nada todavía.")
     return "\n".join(out)
@@ -392,6 +505,32 @@ def report() -> str:
 def in_window(now):
     hhmm = now.strftime("%H:%M")
     return CONFIG["start_time"] <= hhmm <= CONFIG["end_time"]
+
+
+def event_notices(now, state):
+    """Avisos de noticias: una vez al día al arrancar, y antes de la Fed."""
+    today = now.date()
+    if state.get("event_notice_day") != today:
+        state["event_notice_day"] = today
+        pre, intra = events.premarket_events(today), events.intraday_events(today)
+        for t, n in pre:
+            h, m = map(int, CONFIG["event_morning_start"].split(":"))
+            send(f"📰 Hoy salió {n} a las {ca(t)} (hora CA). Día movido: no mando alertas "
+                 f"antes de las {ca(datetime.min.replace(hour=h, minute=m).time())} (hora CA).")
+        for t, n in intra:
+            send(f"📰 HOY: {n} a las {ca(t)} (hora CA). No mando alertas nuevas desde "
+                 f"{CONFIG['event_block_before_min'] // 60} h antes, y te aviso para que salgas.")
+        if events.calendar_runs_out(today):
+            send("⚠️ El calendario de noticias (events.py) se está quedando sin fechas. "
+                 "Hay que agregar las próximas.")
+    for t, n in events.intraday_events(today):
+        ev = datetime.combine(today, t, tzinfo=NY)
+        warn = ev - timedelta(minutes=30)
+        key = f"warn-{today}-{t}"
+        if warn <= now < ev and key not in state.setdefault("sent", set()):
+            state["sent"].add(key)
+            send(f"🚨 En 30 min sale {n} ({ca(t)} hora CA). Si tienes un boleto abierto, "
+                 "SAL AHORA. Con la noticia el precio puede saltar para cualquier lado.")
 
 
 def scan(stock_c, opt_c, state):
@@ -408,7 +547,26 @@ def scan(stock_c, opt_c, state):
         state["alerts_today"] = 0
 
     exit_watch(intraday, state)     # avisos de salida antes de marcar resultados
-    update_outcomes(intraday)
+    update_outcomes(intraday, opt_c)
+    now = datetime.now(NY)
+    event_notices(now, state)
+
+    # ---- freno: después de N pérdidas hoy, no más alertas
+    if losses_today(today) >= CONFIG["max_losses_per_day"]:
+        if state.get("loss_stop_day") != today:
+            state["loss_stop_day"] = today
+            send(f"🛑 Ya van {CONFIG['max_losses_per_day']} pérdidas hoy. No mando más alertas "
+                 "hasta mañana. Cierra la app y no persigas el mercado.")
+        return
+
+    # ---- noticias: no alertas nuevas en la ventana peligrosa
+    start = CONFIG["start_time"]
+    if events.premarket_events(today):
+        start = max(start, CONFIG["event_morning_start"])
+    if now.strftime("%H:%M") < start:
+        return
+    if events.blocked_by_event(now, CONFIG["event_block_before_min"], CONFIG["event_block_after_min"]):
+        return
 
     mkt = intraday.get(CONFIG["market_symbol"])
     regime = intraday_regime(add_indicators(mkt)) if mkt is not None and len(mkt) > 30 else "neutral"
