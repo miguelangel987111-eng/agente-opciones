@@ -49,4 +49,11 @@ jobs:
           git config user.name "agente-opciones"
           git config user.email "agente@users.noreply.github.com"
           for f in signals.csv chat_id.txt; do [ -f "$f" ] && git add -f "$f"; done
-          git diff --cached --quiet || (git commit -m "Señales $(date -u +%F)" && git push)
+          git diff --cached --quiet && exit 0
+          git commit -m "Señales $(date -u +%F)"
+          # si alguien cambió el código durante el día, trae esos cambios antes de guardar
+          for i in 1 2 3; do
+            git pull --rebase -X theirs origin main && git push && exit 0
+            sleep 5
+          done
+          exit 1

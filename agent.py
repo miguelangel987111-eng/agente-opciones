@@ -520,8 +520,11 @@ def exit_messages(r, df, t, done: set):
     lost_vwap = last.close < last.vwap if call else last.close > last.vwap
     if best_r < 1 and lost_vwap:
         once("vwap", f"⚠️ {tag}: perdió el VWAP antes de despegar. La idea se está debilitando, considera salir.")
-    if last.name.strftime("%H:%M") >= "12:00" and gain_r < 0.5:
-        once("time", f"⏱ {tag}: son las 12 NY y no se ha movido a tu favor. En 0DTE, sal: el theta te está comiendo.")
+    # regla del tiempo: después de las 12 NY y con al menos 1 hora dentro sin moverse a favor
+    if last.name.strftime("%H:%M") >= "12:00" and gain_r < 0.5 and \
+            (last.name - t) >= pd.Timedelta(minutes=60):
+        once("time", f"⏱ {tag}: ya pasó más de una hora y no se ha movido a tu favor. "
+                     "Sal: el tiempo le está comiendo valor al boleto.")
     return out
 
 
