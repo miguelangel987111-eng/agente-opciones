@@ -74,7 +74,13 @@ CONFIG = {
     "option_stop_by_dte": [(0, 0.50), (7, 0.40), (30, 0.30)],
     "expected_hold_min": 90,     # para comparar fechas: cuánto tardaría en llegar al target
     "max_alerts_per_day": 4,
-    "max_losses_per_day": 2,     # después de 2 pérdidas el agente deja de mandar alertas ese día
+    "max_losses_per_day": 2,
+
+    # Regla A+: riesgo flexible, decidido en frío (no en el momento)
+    "risk_a_plus_pct": 0.05,     # hasta 5% (= $50) en una operación A+
+    "a_plus_min_rr": 2.0,        # A+ = el boleto gana al menos 2x lo que arriesgas si llega al target
+    "a_plus_min_signals": 50,    # se activa cuando haya 50 señales medidas con el boleto...
+                                 # ...y el total de esas señales vaya ganando     # después de 2 pérdidas el agente deja de mandar alertas ese día
 
     # Noticias (ver events.py)
     "event_morning_start": "10:30",   # día de empleo/CPI: primera alerta a las 10:30 NY (7:30 CA)
@@ -251,7 +257,7 @@ def send(msg: str):
             print("Telegram error:", e)
 
 
-def format_alert(sig, pick):
+def format_alert(sig, pick, a_plus=None):
     emoji = "🟢" if sig.side == "CALL" else "🔴"
     if not pick:
         return (f"{emoji} {sig.symbol} {sig.side} — setup, pero ningún contrato cumple tus reglas "
@@ -280,6 +286,14 @@ def format_alert(sig, pick):
     if pick.est_reward_risk is not None:
         lines.append(f"Por qué esta fecha: si llega al target gana ~{pick.est_reward_risk:.1f}x lo que arriesgas "
                      "(comparé todos los vencimientos).")
+    if a_plus == "on":
+        lines.append(f"⭐ A+: cumple todo (gana ~{pick.est_reward_risk:.1f}x, sin noticias, sin pérdidas hoy). "
+                     f"Riesgo permitido hasta ${CONFIG['account_size'] * CONFIG['risk_a_plus_pct']:.0f}. "
+                     "Ni un dólar más.")
+    elif a_plus and a_plus.startswith("locked"):
+        n = a_plus.split(":")[1]
+        lines.append(f"⭐ Sería A+, pero la regla A+ se activa con {CONFIG['a_plus_min_signals']} señales "
+                     f"medidas y en ganancia (van {n}). Hoy: riesgo normal.")
     if pick.better_but_expensive:
         lines.append(f"💡 {pick.better_but_expensive}.")
     if pick.dte == 0:
@@ -357,6 +371,20 @@ def is_loss(r) -> bool:
     if r.get("opt_pnl_pct") not in ("", None):
         return float(r["opt_pnl_pct"]) < 0
     return r.get("outcome") in LOSSES or r.get("outcome") == "CIERRE"
+
+
+def a_plus_unlocked():
+    """La flexibilidad se gana: 50+ señales medidas con el boleto y el total en ganancia."""
+    done = [r for r in read_signals() if r.get("opt_pnl_usd") not in ("", None)]
+    total = sum(float(r["opt_pnl_usd"]) for r in done)
+    return len(done) >= CONFIG["a_plus_min_signals"] and total > 0, len(done), total
+
+
+def is_a_plus(pick, today: date) -> bool:
+    return (pick is not None and pick.est_reward_risk is not None
+            and pick.est_reward_risk >= CONFIG["a_plus_min_rr"]
+            and not events.events_on(today)
+            and losses_today(today) == 0)
 
 
 def losses_today(today: date) -> int:
@@ -610,12 +638,23 @@ def scan(stock_c, opt_c, state):
             continue
         try:
             chain = get_chain(opt_c, sym, sig.side, sig.price)
-            pick = pick_contract(chain, sig.side, sig.price, CONFIG,
-                                 move=abs(sig.target - sig.price))
+            move = abs(sig.target - sig.price)
+            pick = pick_contract(chain, sig.side, sig.price, CONFIG, move=move)
+            a_plus = None
+            if is_a_plus(pick, today):
+                unlocked, n, _ = a_plus_unlocked()
+                if unlocked:
+                    big = dict(CONFIG, risk_per_trade_pct=CONFIG["risk_a_plus_pct"])
+                    pick2 = pick_contract(chain, sig.side, sig.price, big, move=move)
+                    if is_a_plus(pick2, today):
+                        pick = pick2
+                    a_plus = "on"
+                else:
+                    a_plus = f"locked:{n}"
         except Exception as e:
             print("Error cadena", sym, e)
-            pick = None
-        send(format_alert(sig, pick))
+            pick, a_plus = None, None
+        send(format_alert(sig, pick, a_plus))
         log_signal(sig, pick)
         state["cooldown"][sym] = datetime.now(NY) + timedelta(minutes=CONFIG["cooldown_min"])
         state["alerts_today"] += 1
