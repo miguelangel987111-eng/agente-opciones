@@ -307,6 +307,19 @@ def pick_contract(candidates: list, side: str, spot: float, cfg: dict,
     )
 
 
+def closest_unaffordable(candidates: list, side: str, spot: float, cfg: dict,
+                         move: Optional[float] = None):
+    """Cuando nada cabe: el contrato que habría escogido si tu riesgo fuera mayor.
+    Devuelve dict con símbolo, strike, vencimiento, precio y cuánto arriesgarías, o None."""
+    big = dict(cfg, max_premium=1e9, account_size=1e12)
+    p = pick_contract(candidates, side, spot, big, move=move)
+    if not p:
+        return None
+    return {"occ": p.occ_symbol, "strike": p.strike, "expiration": p.expiration, "dte": p.dte,
+            "mid": p.mid, "stop_pct": p.stop_pct, "delta": p.delta,
+            "risk_usd": round(p.mid * 100 * p.stop_pct, 2)}
+
+
 # ---------------------------------------------------------------- forward test
 def resolve_outcome(sig: dict, highs_lows_after: pd.DataFrame) -> Optional[str]:
     """¿Tocó primero target o stop? Conservador: si ambos en la misma vela => STOP."""
