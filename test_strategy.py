@@ -95,7 +95,61 @@ def test_bias():
     print("bias ok")
 
 
+def test_events():
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+    import events
+    ny = ZoneInfo("America/New_York")
+    assert events.premarket_events(date(2026, 12, 4))          # empleo antes de abrir
+    assert not events.intraday_events(date(2026, 12, 4))
+    assert events.intraday_events(date(2026, 12, 9))            # Fed con el mercado abierto
+    fed = datetime(2026, 12, 9, 12, 30, tzinfo=ny)
+    assert events.blocked_by_event(fed, 120, 60)                # 1.5 h antes: bloqueado
+    assert not events.blocked_by_event(datetime(2026, 12, 9, 10, 0, tzinfo=ny), 120, 60)
+    assert not events.blocked_by_event(datetime(2026, 12, 8, 13, 0, tzinfo=ny), 120, 60)
+    print("noticias ok")
+
+
+def test_option_pnl_and_loss_brake():
+    import tempfile, agent
+    from pathlib import Path
+    from datetime import datetime
+    tmp = Path(tempfile.mkdtemp()) / "signals.csv"
+    agent.SIGNALS_CSV = tmp
+    sent = []
+    agent.send = sent.append
+    now = datetime.now(agent.NY).replace(second=0, microsecond=0)
+    t = (now - pd.Timedelta(minutes=30))
+    occ = "SPY" + now.strftime("%y%m%d") + "C00600000"
+    base = {"symbol": "SPY", "side": "CALL", "price": 600, "stop": 598, "target": 604,
+            "reasons": "x", "contract": occ, "mid": 0.50, "delta": 0.3, "contracts": 1,
+            "outcome": "", "resolved_at": ""}
+    agent.write_signals([dict(base, time=str(t))])
+    idx = pd.date_range(t + pd.Timedelta(minutes=5), periods=3, freq="5min")
+    bars = pd.DataFrame({"high": [600.5] * 3, "low": [599.5] * 3, "close": [600] * 3}, index=idx)
+    # la acción no tocó nada, pero el boleto ya vale 0.20 (-60%) => STOP_OPCION
+    agent.option_bids = lambda c, occs: {occ: 0.20}
+    agent.update_outcomes({"SPY": bars}, opt_client=object())
+    r = agent.read_signals()[0]
+    assert r["outcome"] == "STOP_OPCION", r
+    assert float(r["opt_pnl_pct"]) == -60.0 and float(r["opt_pnl_usd"]) == -30.0, r
+    assert agent.losses_today(now.date()) == 1
+    # la acción tocó TARGET pero el boleto vale menos que la entrada => cuenta como pérdida
+    rows = agent.read_signals()
+    rows.append(dict(base, time=str(t), stop=590, target=600.4))
+    agent.write_signals(rows)
+    agent.option_bids = lambda c, occs: {occ: 0.45}
+    agent.update_outcomes({"SPY": bars}, opt_client=object())
+    r2 = agent.read_signals()[1]
+    assert r2["outcome"] == "TARGET" and float(r2["opt_pnl_pct"]) == -10.0, r2
+    assert agent.losses_today(now.date()) == 2
+    # vencido ayer: se valora por lo que valía adentro al cierre
+    assert agent.intrinsic(occ, 601.25) == 1.25 and agent.intrinsic(occ, 599) == 0
+    print("boleto real + freno ok")
+
+
 if __name__ == "__main__":
-    for t in [test_call, test_put, test_filters_block, test_contract, test_outcome, test_bias]:
+    for t in [test_call, test_put, test_filters_block, test_contract, test_outcome, test_bias,
+              test_events, test_option_pnl_and_loss_brake]:
         t()
     print("\nTodo pasó ✅")
