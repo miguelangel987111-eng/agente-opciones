@@ -60,15 +60,19 @@ CONFIG = {
     "reward_risk": 2.0,
 
     # Contrato — estilo de Miguel: 0DTE (o lo más cercano), prima barata
-    "dte_min": 0, "dte_max": 2,
+    # Compara vencimientos de hoy hasta 30 días y escoge el que mejor paga por lo que arriesgas
+    "dte_min": 0, "dte_max": 30,
     "delta_min": 0.20, "delta_max": 0.45, "target_delta": 0.30,
     "max_spread_pct": 0.10,
-    "max_premium": 0.80,         # $ por acción (= $80 por contrato máximo)
+    "max_premium": 1.00,         # $ por acción (= $100 por contrato máximo)
 
     # Riesgo — cuenta de $1,000
     "account_size": 1000,
     "risk_per_trade_pct": 0.03,  # máx $30 de pérdida por trade
-    "option_stop_pct": 0.50,     # 0DTE: sales si la opción pierde 50%
+    "option_stop_pct": 0.50,     # stop por defecto
+    # stop según días al vencimiento: (hasta N días, % de pérdida para salir)
+    "option_stop_by_dte": [(0, 0.50), (7, 0.40), (30, 0.30)],
+    "expected_hold_min": 90,     # para comparar fechas: cuánto tardaría en llegar al target
     "max_alerts_per_day": 4,
     "max_losses_per_day": 2,     # después de 2 pérdidas el agente deja de mandar alertas ese día
 
@@ -201,6 +205,7 @@ def get_chain(opt_client, symbol, side, spot):
             "dte": (exp - today).days,
             "bid": s.latest_quote.bid_price, "ask": s.latest_quote.ask_price,
             "delta": g.delta if g else None, "theta": g.theta if g else None,
+            "gamma": g.gamma if g else None,
             "iv": s.implied_volatility,
         })
     return rows
@@ -250,14 +255,16 @@ def format_alert(sig, pick):
     emoji = "🟢" if sig.side == "CALL" else "🔴"
     if not pick:
         return (f"{emoji} {sig.symbol} {sig.side} — setup, pero ningún contrato cumple tus reglas "
-                f"(prima ≤ ${CONFIG['max_premium']}, spread, delta). PASA.")
+                f"(cabe en tu riesgo de ${CONFIG['account_size'] * CONFIG['risk_per_trade_pct']:.0f}, "
+                f"spread, delta) en ninguna fecha de 0 a {CONFIG['dte_max']} días. PASA.")
     letter = sig.side[0]
     exp = "vence HOY" if pick.dte == 0 else f"vence {pick.expiration[5:].replace('-', '/')} ({pick.dte}d)"
     n = max(pick.contracts, 1)
     lines = [
         f"{emoji} {sig.symbol} {pick.strike:g}{letter}  —  {exp}",
         f"Compra a ${pick.mid:.2f}  (límite máx ${pick.ask:.2f})",
-        f"Cantidad: {n} contrato(s)  ·  sal si la opción baja a ${pick.mid * (1 - CONFIG['option_stop_pct']):.2f}",
+        f"Cantidad: {n} contrato(s)  ·  sal si la opción baja a ${pick.mid * (1 - pick.stop_pct):.2f} "
+        f"(-{pick.stop_pct:.0%})",
         "",
         f"{sig.symbol} está en {sig.price}  ·  stop {sig.stop}  ·  target {sig.target}",
         f"Por qué: {', '.join(sig.reasons)}",
@@ -267,11 +274,19 @@ def format_alert(sig, pick):
     if pick.expected_move_pct and pick.breakeven_move_pct > pick.expected_move_pct * 0.8:
         lines.append("⚠️ Prima cara: necesita moverse más de lo que el mercado espera.")
     if pick.contracts == 0:
-        one = pick.mid * 100 * CONFIG["option_stop_pct"]
+        one = pick.mid * 100 * pick.stop_pct
         lines.append(f"⚠️ 1 contrato arriesga ${one:.0f}, más que tu límite de "
                      f"${CONFIG['account_size'] * CONFIG['risk_per_trade_pct']:.0f}.")
+    if pick.est_reward_risk is not None:
+        lines.append(f"Por qué esta fecha: si llega al target gana ~{pick.est_reward_risk:.1f}x lo que arriesgas "
+                     "(comparé todos los vencimientos).")
+    if pick.better_but_expensive:
+        lines.append(f"💡 {pick.better_but_expensive}.")
     if pick.dte == 0:
         lines.append("⏱ Si a las 9:00 am (hora CA) no se ha movido a tu favor, sal.")
+    else:
+        lines.append("🌙 Es una operación de HOY aunque el boleto venza después: "
+                     "sal antes de las 12:45 pm CA, el agente no vigila de noche.")
     now_t = datetime.now(NY).time()
     for t, n in events.intraday_events(datetime.now(NY).date()):
         if t > now_t:
@@ -315,7 +330,7 @@ def handle_commands(state):
 # ------------------------------------------------------------ log / forward test
 FIELDS = ["time", "symbol", "side", "price", "stop", "target", "reasons",
           "contract", "mid", "delta", "contracts", "outcome", "resolved_at",
-          "opt_exit", "opt_pnl_pct", "opt_pnl_usd"]
+          "opt_exit", "opt_pnl_pct", "opt_pnl_usd", "opt_stop_pct"]
 LOSSES = ("STOP", "STOP_OPCION")
 
 
@@ -358,6 +373,7 @@ def log_signal(sig, pick):
             "delta": pick.delta if pick else "", "contracts": pick.contracts if pick else "",
             "outcome": "", "resolved_at": "",
             "opt_exit": "", "opt_pnl_pct": "", "opt_pnl_usd": "",
+            "opt_stop_pct": pick.stop_pct if pick else "",
         })
     write_signals(rows)
 
@@ -398,7 +414,7 @@ def update_outcomes(bars_by_sym, opt_client=None):
         has_opt = bool(r["contract"] and r["mid"])
         # el boleto tocó tu stop de -50% antes que la acción tocara su stop
         if not res and bid is not None and has_opt and \
-                bid <= float(r["mid"]) * (1 - CONFIG["option_stop_pct"]):
+                bid <= float(r["mid"]) * (1 - float(r["opt_stop_pct"] or CONFIG["option_stop_pct"])):
             res = "STOP_OPCION"
         if not res and t.date() < today:
             res = "CIERRE"                 # no tocó ni target ni stop: en 0DTE OTM casi siempre = pérdida
@@ -594,7 +610,8 @@ def scan(stock_c, opt_c, state):
             continue
         try:
             chain = get_chain(opt_c, sym, sig.side, sig.price)
-            pick = pick_contract(chain, sig.side, sig.price, CONFIG)
+            pick = pick_contract(chain, sig.side, sig.price, CONFIG,
+                                 move=abs(sig.target - sig.price))
         except Exception as e:
             print("Error cadena", sym, e)
             pick = None

@@ -171,6 +171,29 @@ def check_signal(
 
 
 # ---------------------------------------------------------------- contrato
+def stop_pct_for(dte: int, cfg: dict) -> float:
+    """Stop del boleto según el vencimiento: los de hoy se mueven más, los largos menos."""
+    tiers = cfg.get("option_stop_by_dte")
+    if not tiers:
+        return cfg["option_stop_pct"]
+    for max_dte, pct in tiers:
+        if dte <= max_dte:
+            return pct
+    return tiers[-1][1]
+
+
+def _hold_fraction(dte: int, hold_min: Optional[int] = None) -> float:
+    """Qué fracción de un día de mercado vas a tener el boleto (la señal es de hoy).
+    Con hold_min: lo que tardaría en llegar al target, sin pasar del cierre."""
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+    now = datetime.now(ZoneInfo("America/New_York"))
+    mins_left = max(30, (16 * 60) - (now.hour * 60 + now.minute))
+    if hold_min:
+        mins_left = min(mins_left, hold_min)
+    return min(1.0, mins_left / 390)
+
+
 @dataclass
 class ContractPick:
     occ_symbol: str
@@ -189,16 +212,36 @@ class ContractPick:
     expected_move_pct: Optional[float]
     contracts: int
     max_loss_usd: float
+    stop_pct: float = 0.5
+    est_reward_risk: Optional[float] = None    # cuánto ganaría el boleto si llega al target, en "R"
+    better_but_expensive: Optional[str] = None  # la mejor opción que NO cabe en tu cuenta
 
 
-def pick_contract(candidates: list, side: str, spot: float, cfg: dict) -> Optional[ContractPick]:
+def _score(c, mid, side, spot, move, cfg):
+    """Ganancia estimada del boleto si la acción llega al target HOY, dividida
+    por lo que arriesgas con el stop. Más alto = mejor negocio."""
+    d, th, g = c.get("delta"), c.get("theta"), c.get("gamma")
+    if d is None or move is None:
+        return None
+    hold = _hold_fraction(c["dte"], cfg.get("expected_hold_min", 90))
+    gain = abs(d) * move + 0.5 * (g or 0) * move ** 2 - abs(th or 0) * hold
+    risk = mid * stop_pct_for(c["dte"], cfg)
+    return gain / risk if risk > 0 else None
+
+
+def pick_contract(candidates: list, side: str, spot: float, cfg: dict,
+                  move: Optional[float] = None) -> Optional[ContractPick]:
     """
     candidates: lista de dicts con
-      occ_symbol, strike, expiration (date), dte, bid, ask, delta, theta, iv
-    Filtra por DTE, delta y spread; elige el delta más cercano a target_delta.
+      occ_symbol, strike, expiration (date), dte, bid, ask, delta, theta, gamma, iv
+    Filtra por DTE, delta y spread. Si se conoce `move` (distancia al target) y hay
+    greeks, compara TODOS los vencimientos y escoge el de mejor ganancia/riesgo que
+    quepa en tu presupuesto. Si no, el delta más cercano a target_delta.
     """
     tgt = cfg["target_delta"]
-    best, best_d = None, 9
+    budget = cfg["account_size"] * cfg["risk_per_trade_pct"]
+    best, best_key = None, None
+    expensive, expensive_key = None, None
     for c in candidates:
         bid, ask = c.get("bid") or 0, c.get("ask") or 0
         if bid <= 0 or ask <= 0 or ask < bid:
@@ -208,8 +251,6 @@ def pick_contract(candidates: list, side: str, spot: float, cfg: dict) -> Option
         if spread_pct > cfg["max_spread_pct"]:
             continue
         if not (cfg["dte_min"] <= c["dte"] <= cfg["dte_max"]):
-            continue
-        if mid > cfg["max_premium"]:
             continue
         d = c.get("delta")
         if d is not None:
@@ -223,29 +264,34 @@ def pick_contract(candidates: list, side: str, spot: float, cfg: dict) -> Option
             if not (-0.02 <= m <= 0.04):
                 continue
             dist = abs(m - 0.01) * 10
-        if dist < best_d:
-            best, best_d = (c, mid, spread_pct), dist
+        sc = _score(c, mid, side, spot, move, cfg)
+        key = -sc if sc is not None else dist   # menor = mejor
+        affordable = mid <= cfg["max_premium"] and \
+            mid * 100 * stop_pct_for(c["dte"], cfg) <= budget
+        if affordable:
+            if best_key is None or key < best_key:
+                best, best_key = (c, mid, spread_pct, sc), key
+        elif sc is not None and (expensive_key is None or key < expensive_key):
+            expensive, expensive_key = (c, mid, sc), key
     if not best:
         return None
 
-    c, mid, spread_pct = best
+    c, mid, spread_pct, sc = best
     be = c["strike"] + mid if side == "CALL" else c["strike"] - mid
     be_move = (be - spot) / spot if side == "CALL" else (spot - be) / spot
     iv = c.get("iv")
     # movimiento esperado hasta el vencimiento, en días de mercado (0DTE = lo que queda del día)
-    if c["dte"] == 0:
-        from datetime import datetime
-        from zoneinfo import ZoneInfo
-        now = datetime.now(ZoneInfo("America/New_York"))
-        mins_left = max(30, (16 * 60) - (now.hour * 60 + now.minute))
-        days = min(1.0, mins_left / 390)
-    else:
-        days = c["dte"] * 5 / 7
+    days = _hold_fraction(0) if c["dte"] == 0 else c["dte"] * 5 / 7
     exp_move = iv * math.sqrt(days / 252) if iv else None
-    loss_per = mid * 100 * cfg["option_stop_pct"]
-    budget = cfg["account_size"] * cfg["risk_per_trade_pct"]
+    stop_pct = stop_pct_for(c["dte"], cfg)
+    loss_per = mid * 100 * stop_pct
     n = int(budget // loss_per) if loss_per > 0 else 0
     theta = c.get("theta")
+    note = None
+    if expensive and sc is not None and expensive[2] > sc * 1.2:
+        ec, emid, esc = expensive
+        note = (f"{ec['strike']:g} vence {str(ec['expiration'])[5:].replace('-', '/')} ({ec['dte']}d) "
+                f"a ${emid:.2f} rendía mejor ({esc:.1f}R vs {sc:.1f}R) pero no cabe en tu riesgo")
     return ContractPick(
         occ_symbol=c["occ_symbol"], strike=c["strike"], expiration=str(c["expiration"]),
         dte=c["dte"], bid=round(c["bid"], 2), ask=round(c["ask"], 2), mid=round(mid, 2),
@@ -255,7 +301,9 @@ def pick_contract(candidates: list, side: str, spot: float, cfg: dict) -> Option
         iv=round(iv * 100, 1) if iv else None,
         breakeven=round(be, 2), breakeven_move_pct=round(be_move * 100, 2),
         expected_move_pct=round(exp_move * 100, 2) if exp_move else None,
-        contracts=n, max_loss_usd=round(n * loss_per, 2),
+        contracts=n, max_loss_usd=round(n * loss_per, 2), stop_pct=stop_pct,
+        est_reward_risk=round(sc, 2) if sc is not None else None,
+        better_but_expensive=note,
     )
 
 
