@@ -30,7 +30,7 @@ import pandas as pd
 import requests
 
 from strategy import (check_signal, daily_bias, intraday_regime, add_indicators,
-                      pick_contract, resolve_outcome)
+                      pick_contract, resolve_outcome, closest_unaffordable)
 import events
 
 NY = ZoneInfo("America/New_York")
@@ -257,12 +257,23 @@ def send(msg: str):
             print("Telegram error:", e)
 
 
-def format_alert(sig, pick, a_plus=None):
+def format_alert(sig, pick, a_plus=None, near=None):
     emoji = "🟢" if sig.side == "CALL" else "🔴"
     if not pick:
-        return (f"{emoji} {sig.symbol} {sig.side} — setup, pero ningún contrato cumple tus reglas "
-                f"(cabe en tu riesgo de ${CONFIG['account_size'] * CONFIG['risk_per_trade_pct']:.0f}, "
-                f"spread, delta) en ninguna fecha de 0 a {CONFIG['dte_max']} días. PASA.")
+        limit = CONFIG['account_size'] * CONFIG['risk_per_trade_pct']
+        head = (f"{emoji} {sig.symbol} {sig.side} — PASA (no cabe en tu riesgo de ${limit:.0f})\n"
+                f"Acción: ${sig.price:.2f} · meta ${sig.target:.2f} · stop ${sig.stop:.2f}")
+        if near:
+            exp = near["expiration"][5:].replace("-", "/")
+            return (head + "\n"
+                    f"El contrato que habría escogido: {sig.symbol} {exp} ${near['strike']:g} {sig.side} "
+                    f"({near['dte']}d, delta {near['delta']})\n"
+                    f"Cuesta ${near['mid']:.2f} = ${near['mid'] * 100:.0f} por contrato. "
+                    f"Con su stop de -{near['stop_pct']:.0%} arriesgarías ${near['risk_usd']:.0f} "
+                    f"(tu límite: ${limit:.0f}).\n"
+                    "Anótala para ver en la tarde si la señal acertó.")
+        return head + ("\nNingún contrato con spread y delta razonables (solo había boletos lejanos, "
+                       "tipo lotería). Anótala para ver si la señal acertó.")
     letter = sig.side[0]
     exp = "vence HOY" if pick.dte == 0 else f"vence {pick.expiration[5:].replace('-', '/')} ({pick.dte}d)"
     n = max(pick.contracts, 1)
@@ -636,6 +647,7 @@ def scan(stock_c, opt_c, state):
         sig = check_signal(sym, df, CONFIG, state["bias"].get(sym, "neutral"), reg)
         if not sig:
             continue
+        chain = []
         try:
             chain = get_chain(opt_c, sym, sig.side, sig.price)
             move = abs(sig.target - sig.price)
@@ -653,8 +665,15 @@ def scan(stock_c, opt_c, state):
                     a_plus = f"locked:{n}"
         except Exception as e:
             print("Error cadena", sym, e)
-            pick, a_plus = None, None
-        send(format_alert(sig, pick, a_plus))
+            pick, a_plus, chain = None, None, []
+        near = None
+        if not pick and chain:
+            try:
+                near = closest_unaffordable(chain, sig.side, sig.price, CONFIG,
+                                            move=abs(sig.target - sig.price))
+            except Exception as e:
+                print("Error contrato cercano", sym, e)
+        send(format_alert(sig, pick, a_plus, near))
         log_signal(sig, pick)
         state["cooldown"][sym] = datetime.now(NY) + timedelta(minutes=CONFIG["cooldown_min"])
         state["alerts_today"] += 1

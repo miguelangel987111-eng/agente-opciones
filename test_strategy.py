@@ -197,9 +197,27 @@ def test_a_plus_rule():
     print("regla A+ ok")
 
 
+def test_pasa_shows_contract():
+    import agent
+    from strategy import closest_unaffordable
+    from types import SimpleNamespace
+    t = date.today()
+    c = [{"occ_symbol": "AAPL", "strike": 285, "expiration": t + timedelta(days=3), "dte": 3,
+          "bid": 2.40, "ask": 2.50, "delta": 0.32, "theta": -0.20, "gamma": 0.03, "iv": 0.25}]
+    assert pick_contract(c, "CALL", 280.0, _C, move=2.0) is None
+    near = closest_unaffordable(c, "CALL", 280.0, _C, move=2.0)
+    assert near and near["risk_usd"] == round(2.45 * 100 * 0.4, 2), near
+    sig = SimpleNamespace(symbol="AAPL", side="CALL", price=280.0, target=283.0, stop=278.5)
+    msg = agent.format_alert(sig, None, None, near)
+    assert "285" in msg and "$245" in msg and "$98" in msg and "PASA" in msg, msg
+    print(msg)
+    print("PASA con contrato ok")
+
+
 if __name__ == "__main__":
     for t in [test_call, test_put, test_filters_block, test_contract, test_outcome, test_bias,
               test_events, test_option_pnl_and_loss_brake,
-              test_compare_expirations, test_a_plus_rule]:
+              test_compare_expirations, test_a_plus_rule,
+              test_pasa_shows_contract]:
         t()
     print("\nTodo pasó ✅")
