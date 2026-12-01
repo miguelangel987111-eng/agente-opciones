@@ -32,6 +32,7 @@ import requests
 from strategy import (check_signal, daily_bias, intraday_regime, add_indicators,
                       pick_contract, resolve_outcome, closest_unaffordable)
 import events
+import news
 
 NY = ZoneInfo("America/New_York")
 HERE = Path(__file__).parent
@@ -75,6 +76,11 @@ CONFIG = {
     "expected_hold_min": 90,     # para comparar fechas: cuánto tardaría en llegar al target
     "max_alerts_per_day": 4,
     "max_losses_per_day": 2,
+
+    # Noticias y rumores: avisan, no deciden. La entrada la confirma el precio.
+    "news_every_sec": 120,       # cada 2 min revisa noticias de la watchlist
+    "news_min_score": 2,         # importancia mínima (o que el precio ya se esté moviendo)
+    "news_max_per_day": 15,
 
     # Regla A+: riesgo flexible, decidido en frío (no en el momento)
     "risk_a_plus_pct": 0.05,     # hasta 5% (= $50) en una operación A+
@@ -122,6 +128,11 @@ def clients():
     return (StockHistoricalDataClient(KEY, SECRET),
             OptionHistoricalDataClient(KEY, SECRET),
             TradingClient(KEY, SECRET, paper=True))
+
+
+def news_client():
+    from alpaca.data.historical.news import NewsClient
+    return NewsClient(KEY, SECRET)
 
 
 def get_bars(stock_client, symbols, timeframe, days):
@@ -591,6 +602,94 @@ def event_notices(now, state):
                  "SAL AHORA. Con la noticia el precio puede saltar para cualquier lado.")
 
 
+def news_watch(news_c, stock_c, state, now=None):
+    """Noticias nuevas de la watchlist + cómo reaccionó el precio (lectura de ola)."""
+    now = now or datetime.now(NY)
+    last = state.get("news_checked")
+    if last and (now - last).total_seconds() < CONFIG["news_every_sec"]:
+        return
+    since = state.get("news_since") or (now - timedelta(minutes=20))
+    state["news_checked"], state["news_since"] = now, now
+    seen = state.setdefault("news_seen", set())
+    if state.get("news_sent", 0) >= CONFIG["news_max_per_day"]:
+        return
+    try:
+        items = news.fetch(news_c, CONFIG["watchlist"], since - timedelta(minutes=2))
+    except Exception as e:
+        print("Error noticias:", e)
+        return
+    for it in sorted(items, key=lambda x: x["created_at"]):
+        if it["id"] in seen:
+            continue
+        seen.add(it["id"])
+        syms = [x for x in it["symbols"] if x in CONFIG["watchlist"]]
+        if not syms or len(it["symbols"]) > 6:      # notas genéricas de 20 tickers = ruido
+            continue
+        sym = syms[0]
+        score, _ = news.importance(it["headline"])
+        try:
+            from alpaca.data.timeframe import TimeFrame, TimeFrameUnit
+            bars = get_bars(stock_c, [sym], TimeFrame(1, TimeFrameUnit.Minute), 1).get(sym)
+        except Exception as e:
+            print("Error barras noticia", sym, e)
+            bars = None
+        r = news.reaction(bars, it["created_at"])
+        moving = r is not None and abs(r["move_pct"]) >= 1.0
+        if score < CONFIG["news_min_score"] and not moving:
+            continue
+        t_local = it["created_at"].tz_convert(CA).strftime("%-I:%M %p").lower()
+        send(news.format_news(it, sym, r, t_local))
+        state["news_sent"] = state.get("news_sent", 0) + 1
+        if state["news_sent"] >= CONFIG["news_max_per_day"]:
+            break
+
+
+def premarket_digest(stock_c, news_c):
+    """Antes de abrir: qué pasó de noche con tu watchlist (noticia + cuánto se mueve)."""
+    from alpaca.data.requests import StockSnapshotRequest
+    from alpaca.data.enums import DataFeed
+    now = datetime.now(NY)
+    snaps = stock_c.get_stock_snapshot(StockSnapshotRequest(
+        symbol_or_symbols=CONFIG["watchlist"], feed=DataFeed(STOCK_FEED)))
+    moves = {}
+    for sym, sn in snaps.items():
+        try:
+            day = sn.daily_bar
+            ref = day.close if pd.Timestamp(day.timestamp).tz_convert(NY).date() < now.date() \
+                else sn.previous_daily_bar.close
+            moves[sym] = (sn.latest_trade.price / ref - 1) * 100
+        except Exception:
+            pass
+    try:
+        items = news.fetch(news_c, CONFIG["watchlist"], now - timedelta(hours=17), limit=50)
+    except Exception as e:
+        print("Error noticias:", e)
+        items = []
+    best = {}
+    for it in items:
+        syms = [x for x in it["symbols"] if x in CONFIG["watchlist"]]
+        if not syms or len(it["symbols"]) > 6:
+            continue
+        sc, _ = news.importance(it["headline"])
+        for sym in syms:
+            if sym not in best or sc > best[sym][0]:
+                best[sym] = (sc, it)
+    lines = []
+    for sym in sorted(moves, key=lambda x: -abs(moves[x])):
+        m = moves[sym]
+        sc, it = best.get(sym, (0, None))
+        if abs(m) < 1.5 and sc < 3:
+            continue
+        flame = "🔥" if sc >= 3 else ("📰" if it else "")
+        head = f" {flame} «{it['headline'][:110]}»" if it else " (sin noticia clara: ojo)"
+        lines.append(f"{'🟢' if m > 0 else '🔴'} {sym} {m:+.1f}% antes de abrir{head}")
+    if not lines:
+        lines = ["Noche tranquila en tu watchlist: nada se mueve más de 1.5% ni hay noticias fuertes."]
+    send("🌅 Noticias de la noche (antes de abrir)\n" + "\n".join(lines[:10]) +
+         "\n\nRegla de surfista: esas olas se formaron de noche. No entres en la apertura; "
+         "deja pasar 30 min y espera la segunda ola (el agente te avisa).")
+
+
 def scan(stock_c, opt_c, state):
     from alpaca.data.timeframe import TimeFrame, TimeFrameUnit
     syms = list(dict.fromkeys(CONFIG["watchlist"] + [CONFIG["market_symbol"]]))
@@ -688,12 +787,23 @@ def main():
     ap.add_argument("--report", action="store_true")
     ap.add_argument("--session", action="store_true",
                     help="una sesión de mercado y sale (para GitHub Actions)")
+    ap.add_argument("--premarket", action="store_true",
+                    help="resumen de noticias de la noche antes de abrir y sale")
     a = ap.parse_args()
     if a.report:
         return print(report())
 
     autodetect_chat_id()
     stock_c, opt_c, trading_c = clients()
+    news_c = news_client()
+    if a.premarket:
+        now = datetime.now(NY)
+        if not ("08:00" <= now.strftime("%H:%M") <= "09:28"):
+            return print("Fuera de la ventana premarket (", now, "). Salgo.")
+        from alpaca.trading.requests import GetCalendarRequest
+        if not trading_c.get_calendar(GetCalendarRequest(start=now.date(), end=now.date())):
+            return print("Hoy no hay mercado (festivo). Salgo.")
+        return premarket_digest(stock_c, news_c)
     if a.session:
         now = datetime.now(NY)
         # GitHub corre dos horarios (verano/invierno); solo sigue el que cae cerca de la apertura
@@ -725,6 +835,8 @@ def main():
             now = datetime.now(NY)
             if a.once or (clock.is_open and in_window(now)):
                 scan(stock_c, opt_c, state)
+            if clock.is_open and not a.once:
+                news_watch(news_c, stock_c, state, now)
             elif clock.is_open is False and summary_sent != now.date() and now.hour >= 16:
                 summary_sent = now.date()
                 send("📊 Resumen del día\n" + report())
