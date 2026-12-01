@@ -1,0 +1,4 @@
+time,symbol,side,price,stop,target,reasons,contract,mid,delta,contracts,outcome,resolved_at,opt_exit,opt_pnl_pct,opt_pnl_usd,opt_stop_pct
+2026-12-01 10:00:00-05:00,SNDK,PUT,87.37,88.69,84.73,perdió VWAP; RSI 42; vol 3.1x; diario bear; SPY neutral,,,,,STOP,2026-12-01T10:50-05:00,,,,
+2026-12-01 10:15:00-05:00,AMZN,PUT,255.11,256.47,252.38,perdió VWAP; RSI 43; vol 1.6x; diario neutral; SPY neutral,,,,,STOP,2026-12-01T10:40-05:00,,,,
+2026-12-01 10:30:00-05:00,SPY,CALL,736.41,734.83,739.57,recuperó VWAP; RSI 56; vol 1.7x; diario neutral; SPY neutral,SPY261201C00741000,0.29,,2,STOP_OPCION,2026-12-01T12:21-05:00,0.14,-51.7,-30.0,0.5
