@@ -69,6 +69,34 @@ class Signal:
         return asdict(self)
 
 
+def daily_atr(daily: pd.DataFrame, n: int = 14) -> Optional[float]:
+    """Cuánto se mueve normalmente la acción en un día (rango verdadero promedio)."""
+    if daily is None or len(daily) < n + 1:
+        return None
+    prev = daily["close"].shift(1)
+    tr = pd.concat([daily["high"] - daily["low"], (daily["high"] - prev).abs(),
+                    (daily["low"] - prev).abs()], axis=1).max(axis=1)
+    return float(tr.tail(n).mean())
+
+
+def stretch_check(today_bars: pd.DataFrame, side: str, price: float, target: float,
+                  atr: Optional[float], cfg: dict) -> Optional[str]:
+    """¿Ya está estirado? Devuelve el motivo para NO entrar, o None si hay espacio."""
+    if not atr or today_bars is None or today_bars.empty:
+        return None
+    day_open = float(today_bars["open"].iloc[0])
+    used = (price - day_open) / atr if side == "CALL" else (day_open - price) / atr
+    if used >= cfg.get("max_atr_used", 0.75):
+        return (f"ya {'subió' if side == 'CALL' else 'bajó'} {used:.0%} de lo que normalmente "
+                f"se mueve en un día (${atr:.2f}). Queda poco espacio y es fácil que se devuelva")
+    room = atr * (1 - max(used, 0))
+    need = abs(target - price)
+    if need > room:
+        return (f"para llegar a la meta (${target:.2f}) necesita moverse ${need:.2f}, más de lo que "
+                f"le queda de su movimiento normal del día (${room:.2f})")
+    return None
+
+
 def daily_bias(daily: pd.DataFrame, n: int = 20) -> str:
     """'bull' si cierra sobre la EMA20 diaria y la EMA sube; 'bear' al revés."""
     if daily is None or len(daily) < n + 2:

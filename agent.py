@@ -30,7 +30,8 @@ import pandas as pd
 import requests
 
 from strategy import (check_signal, daily_bias, intraday_regime, add_indicators,
-                      pick_contract, resolve_outcome, closest_unaffordable)
+                      pick_contract, resolve_outcome, closest_unaffordable,
+                      daily_atr, stretch_check)
 import events
 import news
 
@@ -76,6 +77,7 @@ CONFIG = {
     "expected_hold_min": 90,     # para comparar fechas: cuánto tardaría en llegar al target
     "max_alerts_per_day": 4,
     "max_losses_per_day": 2,
+    "max_atr_used": 0.75,        # si ya recorrió 75% de su movimiento normal del día: está estirado, PASA
 
     # Noticias y rumores: avisan, no deciden. La entrada la confirma el precio.
     "news_every_sec": 120,       # cada 2 min revisa noticias de la watchlist
@@ -747,6 +749,7 @@ def scan(stock_c, opt_c, state):
     if state.get("bias_day") != today:
         daily = get_bars(stock_c, syms, TimeFrame.Day, 60)
         state["bias"] = {s: daily_bias(d) for s, d in daily.items()}
+        state["atr"] = {s: daily_atr(d) for s, d in daily.items()}
         state["bias_day"] = today
         state["alerts_today"] = 0
 
@@ -795,6 +798,12 @@ def scan(stock_c, opt_c, state):
         reg = "neutral" if sym == CONFIG["market_symbol"] else regime
         sig = check_signal(sym, df, CONFIG, state["bias"].get(sym, "neutral"), reg)
         if not sig:
+            continue
+        why = stretch_check(df[df.index.date == today], sig.side, sig.price, sig.target,
+                            state.get("atr", {}).get(sym), CONFIG)
+        if why:
+            state["cooldown"][sym] = datetime.now(NY) + timedelta(minutes=CONFIG["cooldown_min"])
+            send(f"⏸ {sym} {sig.side} — había señal, pero {why}. PASA, no persigas.")
             continue
         chain = []
         try:

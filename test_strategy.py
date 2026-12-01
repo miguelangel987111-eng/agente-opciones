@@ -271,11 +271,29 @@ def test_explicit_alert():
     print("alerta explícita ok")
 
 
+def test_stretch():
+    from strategy import daily_atr, stretch_check
+    d = pd.DataFrame({"high": [102.0] * 20, "low": [98.0] * 20, "close": [100.0] * 20})
+    atr = daily_atr(d)
+    assert atr == 4.0, atr
+    today = pd.DataFrame({"open": [100.0, 101.0], "close": [101.0, 103.5]})
+    cfg = {"max_atr_used": 0.75}
+    # abrió en 100, ya va en 103.5: usó 88% de su movimiento normal => estirado
+    assert "88%" in stretch_check(today, "CALL", 103.5, 104.5, atr, cfg)
+    # va en 101 (25%), meta 102: hay espacio
+    assert stretch_check(today, "CALL", 101.0, 102.0, atr, cfg) is None
+    # va en 101.5 (37%), meta 104.5: necesita 3, le quedan 2.5 => no hay espacio
+    assert "más de lo que" in stretch_check(today, "CALL", 101.5, 104.5, atr, cfg)
+    # un PUT con el precio subiendo no está estirado para abajo
+    assert stretch_check(today, "PUT", 103.5, 102.5, atr, cfg) is None
+    print("filtro estirado ok")
+
+
 if __name__ == "__main__":
     for t in [test_call, test_put, test_filters_block, test_contract, test_outcome, test_bias,
               test_events, test_option_pnl_and_loss_brake,
               test_compare_expirations, test_a_plus_rule,
               test_pasa_shows_contract, test_news,
-              test_explicit_alert]:
+              test_explicit_alert, test_stretch]:
         t()
     print("\nTodo pasó ✅")
