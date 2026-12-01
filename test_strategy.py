@@ -289,11 +289,26 @@ def test_stretch():
     print("filtro estirado ok")
 
 
+def test_brake_ignores_pasa():
+    import tempfile, agent
+    from pathlib import Path
+    agent.SIGNALS_CSV = Path(tempfile.mkdtemp()) / "signals.csv"
+    t = "2026-12-01T10:15:00-05:00"
+    pasa = {"time": t, "symbol": "AAPL", "side": "CALL", "outcome": "STOP", "contract": "", "mid": ""}
+    real = {"time": t, "symbol": "IWM", "side": "PUT", "outcome": "STOP",
+            "contract": "IWM261201P00230000", "mid": "0.40", "opt_pnl_pct": "-50"}
+    agent.write_signals([pasa, pasa, real])
+    assert agent.losses_today(date(2026, 12, 1)) == 1
+    assert agent.CONFIG["max_losses_per_day"] == 3
+    print("freno solo cuenta reales ok")
+
+
 if __name__ == "__main__":
     for t in [test_call, test_put, test_filters_block, test_contract, test_outcome, test_bias,
               test_events, test_option_pnl_and_loss_brake,
               test_compare_expirations, test_a_plus_rule,
               test_pasa_shows_contract, test_news,
-              test_explicit_alert, test_stretch]:
+              test_explicit_alert, test_stretch,
+              test_brake_ignores_pasa]:
         t()
     print("\nTodo pasó ✅")

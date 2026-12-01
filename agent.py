@@ -76,7 +76,7 @@ CONFIG = {
     "option_stop_by_dte": [(0, 0.50), (7, 0.40), (30, 0.30)],
     "expected_hold_min": 90,     # para comparar fechas: cuánto tardaría en llegar al target
     "max_alerts_per_day": 4,
-    "max_losses_per_day": 2,
+    "max_losses_per_day": 3,     # después de 3 pérdidas REALES (con contrato) no hay más alertas ese día
     "max_atr_used": 0.75,        # si ya recorrió 75% de su movimiento normal del día: está estirado, PASA
 
     # Noticias y rumores: avisan, no deciden. La entrada la confirma el precio.
@@ -88,7 +88,7 @@ CONFIG = {
     "risk_a_plus_pct": 0.05,     # hasta 5% (= $50) en una operación A+
     "a_plus_min_rr": 2.0,        # A+ = el boleto gana al menos 2x lo que arriesgas si llega al target
     "a_plus_min_signals": 50,    # se activa cuando haya 50 señales medidas con el boleto...
-                                 # ...y el total de esas señales vaya ganando     # después de 2 pérdidas el agente deja de mandar alertas ese día
+                                 # ...y el total de esas señales vaya ganando
 
     # Noticias (ver events.py)
     "event_morning_start": "10:30",   # día de empleo/CPI: primera alerta a las 10:30 NY (7:30 CA)
@@ -454,8 +454,10 @@ def is_a_plus(pick, today: date) -> bool:
 
 
 def losses_today(today: date) -> int:
+    """Solo cuenta señales que se podían operar (con contrato). Las PASA no cuentan."""
     return sum(1 for r in read_signals()
-               if r["outcome"] and pd.Timestamp(r["time"]).date() == today and is_loss(r))
+               if r["outcome"] and r.get("contract") and r.get("mid")
+               and pd.Timestamp(r["time"]).date() == today and is_loss(r))
 
 
 def log_signal(sig, pick):
