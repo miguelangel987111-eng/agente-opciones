@@ -6,6 +6,9 @@ on:
     # El agente solo sigue el que cae cerca de la apertura y se apaga solo a las 3:30 pm NY.
     - cron: "35 13 * * 1-5"
     - cron: "35 14 * * 1-5"
+    # Noticias de la noche ~8:40 NY (5:40 am CA): 12:40 UTC verano · 13:40 UTC invierno
+    - cron: "40 12 * * 1-5"
+    - cron: "40 13 * * 1-5"
   workflow_dispatch:   # botón "Run workflow" = prueba de conexión
     inputs:
       sesion:
@@ -41,8 +44,11 @@ jobs:
         if: github.event_name == 'workflow_dispatch' && !inputs.sesion
         run: python test_strategy.py && python agent.py --once
       - name: Sesión de mercado
-        if: github.event_name == 'schedule' || inputs.sesion
+        if: (github.event_name == 'schedule' && startsWith(github.event.schedule, '35')) || inputs.sesion
         run: python agent.py --session
+      - name: Noticias de la noche
+        if: github.event_name == 'schedule' && startsWith(github.event.schedule, '40')
+        run: python agent.py --premarket
       - name: Guardar señales y chat
         if: always()
         run: |

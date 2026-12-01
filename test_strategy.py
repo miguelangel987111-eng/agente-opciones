@@ -214,10 +214,48 @@ def test_pasa_shows_contract():
     print("PASA con contrato ok")
 
 
+def test_news():
+    import news, agent
+    from types import SimpleNamespace
+    from datetime import datetime
+    sc, tags = news.importance("Trump reportedly considering US government stake in Nvidia")
+    assert sc == 3 and "stake" in tags, (sc, tags)
+    assert news.importance("Nvidia shares: 3 things to know")[0] == 0
+    # precio: noticia 10:00, sube 2% con 3x volumen => ola
+    idx = pd.date_range("2026-12-01 09:40", periods=40, freq="1min", tz="America/New_York")
+    close = [150.0] * 20 + [150 + 0.15 * i for i in range(1, 21)]
+    vol = [1000] * 20 + [3000] * 20
+    bars = pd.DataFrame({"open": close, "high": close, "low": close, "close": close, "volume": vol}, index=idx)
+    r = news.reaction(bars, pd.Timestamp("2026-12-01 10:00", tz="America/New_York"))
+    assert 1.8 <= r["move_pct"] <= 2.1 and r["vol_ratio"] >= 2.5, r
+    assert "Ola formándose" in news.wave_read(r) and "NO entres" in news.wave_read(r)
+    assert "Sin ola" in news.wave_read({"move_pct": 0.2, "vol_ratio": 1.0})
+    # news_watch: manda la de Nvidia, ignora la nota genérica de 20 tickers
+    sent = []
+    agent.send = sent.append
+    items = [
+        {"id": 1, "headline": "Trump reportedly considering US stake in Nvidia", "source": "Benzinga",
+         "created_at": pd.Timestamp("2026-12-01 15:00", tz="UTC"), "symbols": ["NVDA"], "url": "", "summary": ""},
+        {"id": 2, "headline": "Stocks to watch today", "source": "Benzinga",
+         "created_at": pd.Timestamp("2026-12-01 15:01", tz="UTC"), "symbols": ["A%d" % i for i in range(20)] + ["NVDA"],
+         "url": "", "summary": ""},
+    ]
+    news.fetch = lambda c, syms, start, limit=50: items
+    agent.get_bars = lambda c, syms, tf, days: {"NVDA": bars}
+    st = {}
+    agent.news_watch(None, None, st, datetime(2026, 12, 1, 10, 30, tzinfo=agent.NY))
+    assert len(sent) == 1 and "NVDA" in sent[0] and "Trump" in sent[0], sent
+    assert "Ola formándose" in sent[0], sent[0]
+    agent.news_watch(None, None, st, datetime(2026, 12, 1, 10, 33, tzinfo=agent.NY))
+    assert len(sent) == 1                                     # no repite
+    print(sent[0])
+    print("noticias ok")
+
+
 if __name__ == "__main__":
     for t in [test_call, test_put, test_filters_block, test_contract, test_outcome, test_bias,
               test_events, test_option_pnl_and_loss_brake,
               test_compare_expirations, test_a_plus_rule,
-              test_pasa_shows_contract]:
+              test_pasa_shows_contract, test_news]:
         t()
     print("\nTodo pasó ✅")
