@@ -42,7 +42,7 @@ SIGNALS_CSV = HERE / "signals.csv"
 # ============================================================ CONFIG
 CONFIG = {
     # Watchlist: líquidos, spreads estrechos. Ajusta a lo que tú operas.
-    "watchlist": ["SPY", "QQQ", "AAPL", "NVDA", "TSLA", "AMD", "META", "MSFT", "AMZN", "CRWV", "INTC", "SNDK", "PLTR", "ANT"],
+    "watchlist": ["SPY", "QQQ", "AAPL", "NVDA", "TSLA", "AMD", "META", "MSFT", "AMZN", "CRWV", "INTC", "SNDK", "PLTR", "ANT", "IWM"],
     "market_symbol": "SPY",
 
     # Horario (hora NY). Evita los primeros 15 min y la última media hora.
