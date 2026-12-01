@@ -252,10 +252,30 @@ def test_news():
     print("noticias ok")
 
 
+def test_explicit_alert():
+    import agent
+    from types import SimpleNamespace
+    t = date.today() + timedelta(days=3)
+    pick = SimpleNamespace(occ_symbol="NVDA", strike=155.0, expiration=str(t), dte=3, bid=0.60, ask=0.64,
+                           mid=0.62, spread_pct=6.0, delta=0.35, theta_day_usd=-8.0, iv=55.0, breakeven=155.62,
+                           breakeven_move_pct=2.0, expected_move_pct=4.0, contracts=1, max_loss_usd=24.8,
+                           stop_pct=0.4, est_reward_risk=2.1, better_but_expensive=None)
+    sig = SimpleNamespace(symbol="NVDA", side="CALL", price=152.5, stop=150.8, target=157.2,
+                          reasons=["rompió máximo con volumen", "arriba del VWAP"])
+    m = agent.format_alert(sig, pick)
+    for must in ["COMPRA", "strike $155", "Orden LÍMITE a $0.62", "pierdes ~$25", "baja a $0.37",
+                 "llega a $1.24", "12:45 pm", "Trade Options", "Stop limit", "Good till canceled"]:
+        assert must in m, (must, m)
+    assert agent.readable("NVDA261204C00155000") == "NVDA CALL $155 vence 12/4"
+    print(m)
+    print("alerta explícita ok")
+
+
 if __name__ == "__main__":
     for t in [test_call, test_put, test_filters_block, test_contract, test_outcome, test_bias,
               test_events, test_option_pnl_and_loss_brake,
               test_compare_expirations, test_a_plus_rule,
-              test_pasa_shows_contract, test_news]:
+              test_pasa_shows_contract, test_news,
+              test_explicit_alert]:
         t()
     print("\nTodo pasó ✅")

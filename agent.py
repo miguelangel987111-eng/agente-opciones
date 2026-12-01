@@ -285,50 +285,92 @@ def format_alert(sig, pick, a_plus=None, near=None):
                     "Anótala para ver en la tarde si la señal acertó.")
         return head + ("\nNingún contrato con spread y delta razonables (solo había boletos lejanos, "
                        "tipo lotería). Anótala para ver si la señal acertó.")
-    letter = sig.side[0]
-    exp = "vence HOY" if pick.dte == 0 else f"vence {pick.expiration[5:].replace('-', '/')} ({pick.dte}d)"
+    return explicit_alert(sig, pick, a_plus)
+
+
+DIAS = ["lun", "mar", "mié", "jue", "vie", "sáb", "dom"]
+
+
+def human_exp(expiration: str, dte: int) -> str:
+    d = date.fromisoformat(str(expiration)[:10])
+    if dte == 0:
+        return f"HOY {d.month}/{d.day}"
+    return f"{DIAS[d.weekday()]} {d.month}/{d.day} ({dte} día{'s' if dte != 1 else ''})"
+
+
+def readable(occ: str) -> str:
+    """SPY261204C00600000 -> 'SPY CALL $600 vence 12/04'."""
+    m = OCC.match(occ or "")
+    if not m:
+        return occ or "tu contrato"
+    d = datetime.strptime(m.group(2), "%y%m%d")
+    return (f"{m.group(1)} {'CALL' if m.group(3) == 'C' else 'PUT'} "
+            f"${int(m.group(4)) / 1000:g} vence {d.month}/{d.day}")
+
+
+def explicit_alert(sig, pick, a_plus=None):
+    call = sig.side == "CALL"
+    emoji = "🟢" if call else "🔴"
     n = max(pick.contracts, 1)
-    lines = [
-        f"{emoji} {sig.symbol} {pick.strike:g}{letter}  —  {exp}",
-        f"Compra a ${pick.mid:.2f}  (límite máx ${pick.ask:.2f})",
-        f"Cantidad: {n} contrato(s)  ·  sal si la opción baja a ${pick.mid * (1 - pick.stop_pct):.2f} "
-        f"(-{pick.stop_pct:.0%})",
+    entry = pick.mid
+    max_pay = round(min(pick.ask, entry * 1.05), 2)
+    stop_px = round(entry * (1 - pick.stop_pct), 2)
+    tp_px = round(entry * 2, 2)
+    risk = round((entry - stop_px) * 100 * n)
+    exp = human_exp(pick.expiration, pick.dte)
+    d = date.fromisoformat(str(pick.expiration)[:10])
+    L = [
+        f"{emoji} COMPRA — {sig.symbol} {sig.side} (apuesta a que {'SUBE' if call else 'BAJA'})",
+        "━━━━━━━━━━━━━━",
+        "📋 QUÉ COMPRAR",
+        f"• {sig.symbol} · {sig.side} · strike ${pick.strike:g} · vence {exp}",
+        f"• Cantidad: {n} contrato{'s' if n > 1 else ''}",
+        f"• Orden LÍMITE a ${entry:.2f} (= ${entry * 100:.0f}). Si no se llena, súbela máximo a ${max_pay:.2f}. "
+        "Más caro, NO entres.",
+        f"💸 Si sale mal pierdes ~${risk}.",
         "",
-        f"{sig.symbol} está en {sig.price}  ·  stop {sig.stop}  ·  target {sig.target}",
-        f"Por qué: {', '.join(sig.reasons)}",
-        f"Delta {pick.delta} · theta {pick.theta_day_usd} $/día · IV {pick.iv}% · spread {pick.spread_pct}%",
-        f"Breakeven al vencer: {pick.breakeven} ({pick.breakeven_move_pct}% de movimiento)",
+        "🚪 CUÁNDO SALIR (lo primero que pase)",
+        f"❌ STOP: vende si el contrato baja a ${stop_px:.2f}, o si {sig.symbol} "
+        f"{'baja de' if call else 'sube de'} ${sig.stop:.2f}.",
+        f"✅ GANANCIA: vende si el contrato llega a ${tp_px:.2f} (el doble), o si {sig.symbol} "
+        f"llega a ${sig.target:.2f}.",
     ]
-    if pick.expected_move_pct and pick.breakeven_move_pct > pick.expected_move_pct * 0.8:
-        lines.append("⚠️ Prima cara: necesita moverse más de lo que el mercado espera.")
-    if pick.contracts == 0:
-        one = pick.mid * 100 * pick.stop_pct
-        lines.append(f"⚠️ 1 contrato arriesga ${one:.0f}, más que tu límite de "
-                     f"${CONFIG['account_size'] * CONFIG['risk_per_trade_pct']:.0f}.")
-    if pick.est_reward_risk is not None:
-        lines.append(f"Por qué esta fecha: si llega al target gana ~{pick.est_reward_risk:.1f}x lo que arriesgas "
-                     "(comparé todos los vencimientos).")
-    if a_plus == "on":
-        lines.append(f"⭐ A+: cumple todo (gana ~{pick.est_reward_risk:.1f}x, sin noticias, sin pérdidas hoy). "
-                     f"Riesgo permitido hasta ${CONFIG['account_size'] * CONFIG['risk_a_plus_pct']:.0f}. "
-                     "Ni un dólar más.")
-    elif a_plus and a_plus.startswith("locked"):
-        n = a_plus.split(":")[1]
-        lines.append(f"⭐ Sería A+, pero la regla A+ se activa con {CONFIG['a_plus_min_signals']} señales "
-                     f"medidas y en ganancia (van {n}). Hoy: riesgo normal.")
-    if pick.better_but_expensive:
-        lines.append(f"💡 {pick.better_but_expensive}.")
     if pick.dte == 0:
-        lines.append("⏱ Si a las 9:00 am (hora CA) no se ha movido a tu favor, sal.")
+        L.append("⏱ TIEMPO: si a las 9:00 am (CA) no va a tu favor, vende. Nunca lo dejes vencer.")
     else:
-        lines.append("🌙 Es una operación de HOY aunque el boleto venza después: "
-                     "sal antes de las 12:45 pm CA, el agente no vigila de noche.")
+        L.append("⏱ TIEMPO: vende HOY antes de las 12:45 pm (CA) aunque no haya tocado nada. "
+                 "El agente no vigila de noche.")
     now_t = datetime.now(NY).time()
-    for t, n in events.intraday_events(datetime.now(NY).date()):
+    for t, ev in events.intraday_events(datetime.now(NY).date()):
         if t > now_t:
-            lines.append(f"📰 HOY {n} a las {ca(t)} (hora CA). Sal ANTES de esa hora.")
-    lines.append("No es recomendación. Revisa noticias antes de entrar.")
-    return "\n".join(lines)
+            L.append(f"📰 HOY {ev} a las {ca(t)} (CA): vende ANTES de esa hora.")
+    L += [
+        "",
+        "📱 EN ROBINHOOD",
+        f"1. Busca {sig.symbol} → Trade → Trade Options.",
+        f"2. Arriba: Buy y {'Call' if call else 'Put'}. Fecha: {d.month}/{d.day}.",
+        f"3. Toca el strike ${pick.strike:g} → Limit order → ${entry:.2f} → {n} contrato → Review → enviar.",
+        f"4. Apenas se llene: Sell → Stop limit → stop ${stop_px:.2f}, límite "
+        f"${max(round(stop_px - 0.03, 2), 0.01):.2f} → Good till canceled.",
+        "5. Cuando llegue la ganancia o el tiempo: cancela el stop y vende con orden límite.",
+    ]
+    if a_plus == "on":
+        L.append(f"⭐ A+: cumple todo. Puedes arriesgar hasta "
+                 f"${CONFIG['account_size'] * CONFIG['risk_a_plus_pct']:.0f}. Ni un dólar más.")
+    elif a_plus and a_plus.startswith("locked"):
+        L.append(f"⭐ Sería A+, pero se activa con {CONFIG['a_plus_min_signals']} señales medidas "
+                 f"(van {a_plus.split(':')[1]}). Hoy: riesgo normal.")
+    if pick.expected_move_pct and pick.breakeven_move_pct > pick.expected_move_pct * 0.8:
+        L.append("⚠️ Contrato caro: necesita moverse más de lo normal. Si dudas, pasa.")
+    if pick.better_but_expensive:
+        L.append(f"💡 {pick.better_but_expensive}.")
+    L += [
+        "",
+        f"ℹ️ Por qué: {', '.join(sig.reasons)}. {sig.symbol} en ${sig.price}.",
+        f"Delta {pick.delta} · pierde ~${abs(pick.theta_day_usd or 0):.0f}/día por tiempo · spread {pick.spread_pct}%",
+        "No es recomendación: la decisión es tuya.",
+    ]
+    return "\n".join(L)
 
 
 TG_OFFSET = {"v": None}
@@ -516,6 +558,8 @@ def exit_messages(r, df, t, done: set):
     gain_r = ((last.close - entry) if call else (entry - last.close)) / risk
     best_r = max(((after.high - entry) if call else (entry - after.low)) / risk)
     tag = f"{r['symbol']} {r['side']} ({r['time'][11:16]} NY)"
+    tu = readable(r.get("contract", ""))
+    mid = float(r["mid"]) if r.get("mid") else None
     out = []
 
     def once(key, msg):
@@ -524,18 +568,21 @@ def exit_messages(r, df, t, done: set):
             out.append(msg)
 
     if best_r >= 1:
-        once("1r", f"🌊 {tag}: va +1R. Toma la mitad de ganancia y mueve tu stop mental a la entrada.")
+        be = f" a ${mid:.2f} (lo que pagaste)" if mid else " a lo que pagaste"
+        once("1r", f"🌊 {tag}: va bien (+1R). En Robinhood cambia tu stop de {tu}{be}. "
+                   "Así ya no puedes perder. Si tienes 2+ contratos, vende la mitad.")
     lost_ema = last.close < last.ema9 if call else last.close > last.ema9
     if best_r >= 1 and lost_ema:
-        once("ema", f"🚪 {tag}: la ola se está acabando (perdió la EMA9). Sal con lo que queda.")
+        once("ema", f"🚪 VENDE AHORA {tu} — {tag}: la ola se acabó. Cancela el stop y vende con orden límite.")
     lost_vwap = last.close < last.vwap if call else last.close > last.vwap
     if best_r < 1 and lost_vwap:
-        once("vwap", f"⚠️ {tag}: perdió el VWAP antes de despegar. La idea se está debilitando, considera salir.")
+        once("vwap", f"⚠️ {tag}: la idea se está debilitando (perdió el precio promedio del día). "
+                     f"Si {tu} ya bajó, vende ahora. Si está cerca de lo que pagaste, tu stop te protege.")
     # regla del tiempo: después de las 12 NY y con al menos 1 hora dentro sin moverse a favor
     if last.name.strftime("%H:%M") >= "12:00" and gain_r < 0.5 and \
             (last.name - t) >= pd.Timedelta(minutes=60):
-        once("time", f"⏱ {tag}: ya pasó más de una hora y no se ha movido a tu favor. "
-                     "Sal: el tiempo le está comiendo valor al boleto.")
+        once("time", f"⏱ VENDE {tu} — {tag}: ya pasó más de una hora sin moverse a favor. "
+                     "El tiempo le está comiendo valor. Cancela el stop y vende.")
     return out
 
 
