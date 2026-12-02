@@ -54,6 +54,8 @@ CONFIG = {
 
     # Señal
     "cross_lookback": 2,
+    "pullback_entries": True,    # entradas en retroceso ("segunda ola"): menos tarde que el cruce
+    "pullback_vol_mult": 1.0,
     "vol_mult": 1.3,
     "rsi_call_min": 52, "rsi_call_max": 70,
     "rsi_put_min": 30, "rsi_put_max": 48,
@@ -616,6 +618,15 @@ def report() -> str:
             print_(f"Ganadoras: {(pnl > 0).mean():.0%} | promedio {pnl.mean():+.0f}% por boleto")
             print_(f"Total si las hubieras tomado todas: {usd.sum():+.0f} $")
             print_("(Precios aproximados del feed gratis; la verdad final es tu historial de Robinhood.)")
+        if "reasons" in done:
+            kind = done["reasons"].fillna("").str.contains("retroceso").map(
+                {True: "retroceso", False: "cruce"})
+            for k in ("retroceso", "cruce"):
+                sub = done[kind == k]
+                if len(sub):
+                    w = (~sub.outcome.isin(["STOP", "STOP_OPCION", "CIERRE"])).mean()
+                    print_(f"{'🌊' if k == 'retroceso' else '✂️'} {k}: {len(sub)} señales, "
+                           f"{w:.0%} llegaron a la meta")
         if len(done) < 50:
             print_("\n⚠️ Menos de 50 señales resueltas: la muestra no prueba nada todavía.")
     return "\n".join(out)
