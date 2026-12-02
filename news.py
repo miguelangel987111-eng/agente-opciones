@@ -29,6 +29,30 @@ KEYWORDS = {
 }
 
 
+# Dirección probable del impacto (lectura simple por palabras; se mide en el backtest)
+BULL = ["beats", "beat", "raises", "raised", "upgrade", "upgraded", "upgrades", "overweight", "outperform", "buy rating",
+        "record", "surge", "soars", "jumps", "approval", "approved", "wins", "contract", "partnership",
+        "stake", "acquire", "buyback", "boosts", "higher", "strong", "above estimates", "tops",
+        "expands", "launches", "deal", "invest", "investment", "bullish", "rally"]
+BEAR = ["misses", "miss", "cuts", "cut", "downgrade", "downgraded", "downgrades", "underweight", "underperform", "sell rating",
+        "probe", "investigation", "lawsuit", "sued", "ban", "bans", "restrict", "restrictions",
+        "resigns", "steps down", "recall", "layoffs", "falls", "drops", "plunges", "slumps", "tumbles",
+        "lower", "weak", "below estimates", "warns", "warning", "delay", "delays", "halt", "default",
+        "bankruptcy", "subpoena", "fraud", "bearish", "slashes", "concern", "fears"]
+
+
+def sentiment(headline: str) -> tuple[int, str]:
+    """+1 probable subida, -1 probable bajada, 0 no claro. Devuelve (dirección, palabras)."""
+    h = headline.lower()
+    b = [w for w in BULL if re.search(r"\b" + re.escape(w) + r"\b", h)]
+    s = [w for w in BEAR if re.search(r"\b" + re.escape(w) + r"\b", h)]
+    if len(b) > len(s):
+        return 1, ", ".join(b)
+    if len(s) > len(b):
+        return -1, ", ".join(s)
+    return 0, ""
+
+
 def importance(headline: str) -> tuple[int, list]:
     h = headline.lower()
     score, tags = 0, []
