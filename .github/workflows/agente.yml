@@ -22,6 +22,10 @@ on:
         description: "Probar las técnicas con datos históricos"
         type: boolean
         default: false
+      backtest_noticias:
+        description: "Probar si las noticias dan ventaja (datos históricos)"
+        type: boolean
+        default: false
       dias:
         description: "Días de historia para el backtest"
         type: string
@@ -32,7 +36,7 @@ permissions:
 
 concurrency:
   # el backtest corre aparte para no esperar a que termine la sesión
-  group: agente-opciones-${{ inputs.backtest && 'backtest' || 'sesion' }}
+  group: agente-opciones-${{ (inputs.backtest || inputs.backtest_noticias) && 'backtest' || 'sesion' }}
   cancel-in-progress: false
 
 jobs:
@@ -53,7 +57,7 @@ jobs:
           cache: pip
       - run: pip install -r requirements.txt
       - name: Prueba
-        if: github.event_name == 'workflow_dispatch' && !inputs.sesion && !inputs.noticias && !inputs.backtest
+        if: github.event_name == 'workflow_dispatch' && !inputs.sesion && !inputs.noticias && !inputs.backtest && !inputs.backtest_noticias
         run: python test_strategy.py && python agent.py --once
       - name: Sesión de mercado
         if: (github.event_name == 'schedule' && github.event.schedule == '16,26,36,51 13,14 * * 1-5') || inputs.sesion
@@ -64,12 +68,15 @@ jobs:
       - name: Backtest
         if: inputs.backtest
         run: python backtest.py --days ${{ inputs.dias }}
+      - name: Backtest de noticias
+        if: inputs.backtest_noticias
+        run: python news_backtest.py --days ${{ inputs.dias }}
       - name: Guardar señales y chat
         if: always()
         run: |
           git config user.name "agente-opciones"
           git config user.email "agente@users.noreply.github.com"
-          for f in signals.csv chat_id.txt backtest_results.md backtest_trades.csv; do [ -f "$f" ] && git add -f "$f"; done
+          for f in signals.csv chat_id.txt backtest_results.md backtest_trades.csv news_backtest_results.md news_backtest_trades.csv; do [ -f "$f" ] && git add -f "$f"; done
           git diff --cached --quiet && exit 0
           git commit -m "Señales $(date -u +%F)"
           # si alguien cambió el código durante el día, trae esos cambios antes de guardar
