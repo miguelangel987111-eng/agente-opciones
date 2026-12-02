@@ -3,7 +3,8 @@ from datetime import date, timedelta
 import numpy as np
 import pandas as pd
 
-from agent import CONFIG as _C
+from agent import CONFIG as _AGENT_C
+_C = dict(_AGENT_C, cross_entries=True)  # los tests de cruce siguen probando esa lógica
 CONFIG = dict(_C, dte_min=7, dte_max=21, delta_min=0.45, delta_max=0.65, target_delta=0.55,
               max_premium=15.0, account_size=5000, risk_per_trade_pct=0.015, option_stop_pct=0.40,
               option_stop_by_dte=None)
@@ -329,12 +330,21 @@ def test_pullback_entry():
     print("retroceso ok:", sig.side, sig.price, "stop", sig.stop, "meta", sig.target)
 
 
+def test_backtest_config():
+    from agent import CONFIG as live
+    from strategy import check_signal
+    assert live["cross_entries"] is False and live["pullback_entries"] is True
+    assert live["start_time"] == "10:00" and live["last_entry_time"] == "11:00"
+    print("config según backtest ok")
+
+
 if __name__ == "__main__":
     for t in [test_call, test_put, test_filters_block, test_contract, test_outcome, test_bias,
               test_events, test_option_pnl_and_loss_brake,
               test_compare_expirations, test_a_plus_rule,
               test_pasa_shows_contract, test_news,
               test_explicit_alert, test_stretch,
-              test_brake_ignores_pasa, test_pullback_entry]:
+              test_brake_ignores_pasa, test_pullback_entry,
+              test_backtest_config]:
         t()
     print("\nTodo pasó ✅")

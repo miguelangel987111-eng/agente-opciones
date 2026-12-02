@@ -46,15 +46,19 @@ CONFIG = {
     "market_symbol": "SPY",
 
     # Horario (hora NY). Evita los primeros 15 min y la última media hora.
-    "start_time": "09:45",
+    # Backtest de 6 meses (jun-dic 2026): la única ventaja consistente fue el RETROCESO
+    # entre 10:00 y 11:00 NY (7-8 am CA): +0.33R por operación, positivo en las dos mitades.
+    "start_time": "10:00",
     "end_time": "15:30",          # el robot sigue vigilando (resolver señales) hasta aquí
-    "last_entry_time": "13:30",   # 0DTE: no más alertas nuevas después de 1:30 pm NY (10:30 am CA)
+    "last_entry_time": "11:00",   # sin alertas nuevas después de las 11:00 NY (8:00 am CA)
     "scan_every_sec": 60,
     "cooldown_min": 60,          # no repetir señal del mismo ticker en 60 min
 
     # Señal
     "cross_lookback": 2,
-    "pullback_entries": True,    # entradas en retroceso ("segunda ola"): menos tarde que el cruce
+    "pullback_entries": True,
+    "cross_entries": False,      # el cruce perdió en el backtest (-0.06R): apagado
+    "stretch_filter": False,     # en el backtest el retroceso 'estirado' NO salió peor: apagado    # entradas en retroceso ("segunda ola"): menos tarde que el cruce
     "pullback_vol_mult": 1.0,
     "vol_mult": 1.3,
     "rsi_call_min": 52, "rsi_call_max": 70,
@@ -813,7 +817,7 @@ def scan(stock_c, opt_c, state):
         if not sig:
             continue
         why = stretch_check(df[df.index.date == today], sig.side, sig.price, sig.target,
-                            state.get("atr", {}).get(sym), CONFIG)
+                            state.get("atr", {}).get(sym), CONFIG) if CONFIG.get("stretch_filter") else None
         if why:
             state["cooldown"][sym] = datetime.now(NY) + timedelta(minutes=CONFIG["cooldown_min"])
             send(f"⏸ {sym} {sig.side} — había señal, pero {why}. PASA, no persigas.")
