@@ -14,6 +14,10 @@ on:
         description: "Arrancar la sesión completa (si GitHub no la arrancó solo)"
         type: boolean
         default: false
+      noticias:
+        description: "Mandar el resumen de noticias de la noche (antes de abrir)"
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -40,13 +44,13 @@ jobs:
           cache: pip
       - run: pip install -r requirements.txt
       - name: Prueba
-        if: github.event_name == 'workflow_dispatch' && !inputs.sesion
+        if: github.event_name == 'workflow_dispatch' && !inputs.sesion && !inputs.noticias
         run: python test_strategy.py && python agent.py --once
       - name: Sesión de mercado
         if: (github.event_name == 'schedule' && github.event.schedule == '16,26,36,51 13,14 * * 1-5') || inputs.sesion
         run: python agent.py --session
       - name: Noticias de la noche
-        if: github.event_name == 'schedule' && github.event.schedule == '40 12,13 * * 1-5'
+        if: (github.event_name == 'schedule' && github.event.schedule == '40 12,13 * * 1-5') || inputs.noticias
         run: python agent.py --premarket
       - name: Guardar señales y chat
         if: always()
