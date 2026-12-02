@@ -199,6 +199,9 @@ def check_signal(
                               ["retroceso a EMA9/VWAP y rechazo", f"RSI {r.rsi:.0f}",
                                f"vol {r.volume / r.vol_avg:.1f}x", f"diario {bias}", f"SPY {market_regime}"])
 
+    if not cfg.get("cross_entries", True):
+        return None                      # el backtest mostró que el cruce pierde
+
     # ---- CALL
     if (
         (crossed_up or (reclaim_vwap and r.ema9 > r.ema21))
