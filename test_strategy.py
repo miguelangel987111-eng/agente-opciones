@@ -338,6 +338,30 @@ def test_backtest_config():
     print("config según backtest ok")
 
 
+def test_night_watch():
+    import night
+    from datetime import datetime
+    ny = night.NY
+    idx = pd.date_range("2026-12-02 15:00", "2026-12-02 22:00", freq="5min", tz=ny)
+    close = [6000.0] * len(idx)
+    df = pd.DataFrame({"open": close, "high": close, "low": close, "close": close, "volume": 1}, index=idx)
+    # cae 0.8% en la última hora y 1.2% desde las 4 pm
+    df.iloc[-12:, df.columns.get_loc("close")] = [6000 - i * 6 for i in range(12)]
+    df.iloc[-1, df.columns.get_loc("close")] = 5928.0
+    now = datetime(2026, 12, 2, 22, 5, tzinfo=ny)
+    sent = set()
+    msgs = night.check("ES=F", df, now, sent)
+    kinds = sorted(m[0] for m in msgs)
+    assert kinds == ["nivel", "rápido"], msgs
+    assert night.check("ES=F", df, now, sent) == []                 # no repite
+    txt = night.fmt(*msgs[0], now, "Fed official warns on inflation")
+    assert "S&P 500" in txt and "Solo aviso" in txt and "Asia" in txt, txt
+    old = datetime(2026, 12, 3, 2, 0, tzinfo=ny)                     # datos viejos => nada
+    assert night.check("ES=F", df, old, set()) == []
+    print(txt)
+    print("vigía nocturno ok")
+
+
 if __name__ == "__main__":
     for t in [test_call, test_put, test_filters_block, test_contract, test_outcome, test_bias,
               test_events, test_option_pnl_and_loss_brake,
@@ -345,6 +369,6 @@ if __name__ == "__main__":
               test_pasa_shows_contract, test_news,
               test_explicit_alert, test_stretch,
               test_brake_ignores_pasa, test_pullback_entry,
-              test_backtest_config]:
+              test_backtest_config, test_night_watch]:
         t()
     print("\nTodo pasó ✅")

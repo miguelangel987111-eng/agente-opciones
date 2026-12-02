@@ -26,6 +26,14 @@ on:
         description: "Probar si las noticias dan ventaja (datos históricos)"
         type: boolean
         default: false
+      noche:
+        description: "Vigía nocturno de índices (futuros)"
+        type: boolean
+        default: false
+      minutos:
+        description: "Minutos que corre el vigía nocturno"
+        type: string
+        default: "340"
       dias:
         description: "Días de historia para el backtest"
         type: string
@@ -36,7 +44,7 @@ permissions:
 
 concurrency:
   # el backtest corre aparte para no esperar a que termine la sesión
-  group: agente-opciones-${{ (inputs.backtest || inputs.backtest_noticias) && 'backtest' || 'sesion' }}
+  group: agente-opciones-${{ inputs.noche && 'noche' || ((inputs.backtest || inputs.backtest_noticias) && 'backtest' || 'sesion') }}
   cancel-in-progress: false
 
 jobs:
@@ -57,7 +65,7 @@ jobs:
           cache: pip
       - run: pip install -r requirements.txt
       - name: Prueba
-        if: github.event_name == 'workflow_dispatch' && !inputs.sesion && !inputs.noticias && !inputs.backtest && !inputs.backtest_noticias
+        if: github.event_name == 'workflow_dispatch' && !inputs.sesion && !inputs.noticias && !inputs.backtest && !inputs.backtest_noticias && !inputs.noche
         run: python test_strategy.py && python agent.py --once
       - name: Sesión de mercado
         if: (github.event_name == 'schedule' && github.event.schedule == '16,26,36,51 13,14 * * 1-5') || inputs.sesion
@@ -71,6 +79,9 @@ jobs:
       - name: Backtest de noticias
         if: inputs.backtest_noticias
         run: python news_backtest.py --days ${{ inputs.dias }}
+      - name: Vigía nocturno
+        if: inputs.noche
+        run: python night.py --minutos ${{ inputs.minutos }}
       - name: Guardar señales y chat
         if: always()
         run: |
