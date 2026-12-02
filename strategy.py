@@ -168,6 +168,37 @@ def check_signal(
         return Signal(symbol, side, ts, round(r.close, 2), round(stop, 2),
                       round(target, 2), reasons)
 
+    # ---- RETROCESO ("segunda ola"): la tendencia ya existe, el precio respira hasta la
+    # EMA9/VWAP sin romper la EMA21, y la vela actual vuelve a empujar. Entra cerca del
+    # soporte (stop corto, más espacio) en vez de perseguir el cruce.
+    if cfg.get("pullback_entries", True) and len(df) >= 4:
+        trend_up = bool((df["ema9"].iloc[-4:] > df["ema21"].iloc[-4:]).all())
+        trend_dn = bool((df["ema9"].iloc[-4:] < df["ema21"].iloc[-4:]).all())
+        tol = 0.15 * r.atr
+        vol_pb = r.vol_avg > 0 and r.volume >= cfg.get("pullback_vol_mult", 1.0) * r.vol_avg
+        touched_up = (p.low <= p.ema9 + tol or p.low <= p.vwap + tol) and p.close >= p.ema21
+        touched_dn = (p.high >= p.ema9 - tol or p.high >= p.vwap - tol) and p.close <= p.ema21
+        if (trend_up and touched_up and r.close > p.high and r.close > r.ema9 and r.close > r.vwap
+                and cfg.get("rsi_pb_min", 45) <= r.rsi <= cfg.get("rsi_pb_max", 75) and vol_pb
+                and not (cfg["require_daily_bias"] and bias == "bear") and market_regime != "bear"):
+            stop = min(p.low, r.ema21) - 0.1 * r.atr
+            risk = r.close - stop
+            if risk > 0:
+                return Signal(symbol, "CALL", ts, round(r.close, 2), round(stop, 2),
+                              round(r.close + cfg["reward_risk"] * risk, 2),
+                              ["retroceso a EMA9/VWAP y rebote", f"RSI {r.rsi:.0f}",
+                               f"vol {r.volume / r.vol_avg:.1f}x", f"diario {bias}", f"SPY {market_regime}"])
+        if (trend_dn and touched_dn and r.close < p.low and r.close < r.ema9 and r.close < r.vwap
+                and 100 - cfg.get("rsi_pb_max", 75) <= r.rsi <= 100 - cfg.get("rsi_pb_min", 45) and vol_pb
+                and not (cfg["require_daily_bias"] and bias == "bull") and market_regime != "bull"):
+            stop = max(p.high, r.ema21) + 0.1 * r.atr
+            risk = stop - r.close
+            if risk > 0:
+                return Signal(symbol, "PUT", ts, round(r.close, 2), round(stop, 2),
+                              round(r.close - cfg["reward_risk"] * risk, 2),
+                              ["retroceso a EMA9/VWAP y rechazo", f"RSI {r.rsi:.0f}",
+                               f"vol {r.volume / r.vol_avg:.1f}x", f"diario {bias}", f"SPY {market_regime}"])
+
     # ---- CALL
     if (
         (crossed_up or (reclaim_vwap and r.ema9 > r.ema21))

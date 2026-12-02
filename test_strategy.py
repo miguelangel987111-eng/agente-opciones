@@ -303,12 +303,38 @@ def test_brake_ignores_pasa():
     print("freno solo cuenta reales ok")
 
 
+def test_pullback_entry():
+    from strategy import check_signal
+    import numpy as np
+    # tendencia alcista suave, retroceso a la EMA9 y vela que vuelve a empujar
+    n = 60
+    idx = pd.date_range("2026-12-02 09:30", periods=n, freq="5min", tz="America/New_York")
+    base = np.linspace(100, 106, n - 3)
+    close = list(base) + [105.6, 105.4, 106.3]          # respira 2 velas y rebota
+    high = [c + 0.15 for c in close]; low = [c - 0.15 for c in close]
+    low[-2] = 105.05                                     # toca la zona de la EMA9
+    high[-2] = 105.5
+    vol = [1000] * (n - 1) + [1400]
+    df = pd.DataFrame({"open": close, "high": high, "low": low, "close": close, "volume": vol}, index=idx)
+    cfg = dict(_C, pullback_entries=True, require_daily_bias=True, rsi_pb_max=85)  # datos sintéticos: RSI alto
+    sig = check_signal("TEST", df, cfg, "bull", "neutral")
+    assert sig is not None and sig.side == "CALL", sig
+    assert "retroceso" in sig.reasons[0], sig.reasons
+    assert sig.stop < 105.05 and sig.target > sig.price
+    # sin retroceso (subida recta) no hay señal de retroceso
+    df2 = df.copy(); df2["low"] = df2["close"] - 0.15
+    df2.iloc[-2, df2.columns.get_loc("low")] = df2["close"].iloc[-2] + 0.5
+    s2 = check_signal("TEST", df2, dict(cfg, pullback_entries=True), "bull", "neutral")
+    assert s2 is None or "retroceso" not in s2.reasons[0], s2
+    print("retroceso ok:", sig.side, sig.price, "stop", sig.stop, "meta", sig.target)
+
+
 if __name__ == "__main__":
     for t in [test_call, test_put, test_filters_block, test_contract, test_outcome, test_bias,
               test_events, test_option_pnl_and_loss_brake,
               test_compare_expirations, test_a_plus_rule,
               test_pasa_shows_contract, test_news,
               test_explicit_alert, test_stretch,
-              test_brake_ignores_pasa]:
+              test_brake_ignores_pasa, test_pullback_entry]:
         t()
     print("\nTodo pasó ✅")
