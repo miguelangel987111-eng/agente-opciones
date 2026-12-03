@@ -6,3 +6,6 @@ time,symbol,side,price,stop,target,reasons,contract,mid,delta,contracts,outcome,
 2026-12-02 09:55:00-05:00,SPY,CALL,739.94,738.84,742.13,cruce EMA9>21; RSI 53; vol 1.6x; diario bull; SPY neutral,SPY261202C00743000,0.56,,1,STOP_OPCION,2026-12-02T10:17-05:00,0.27,-51.8,-29.0,0.5
 2026-12-02 10:05:00-05:00,ANT,CALL,113.25,110.63,118.49,cruce EMA9>21; RSI 60; vol 1.5x; diario neutral; SPY neutral,,,,,STOP,2026-12-02T10:45-05:00,,,,
 2026-12-02 11:55:00-05:00,SPY,CALL,739.12,738.16,741.05,cruce EMA9>21; RSI 52; vol 1.5x; diario bull; SPY neutral,SPY261202C00741000,0.43,,1,STOP_OPCION,2026-12-02T12:03-05:00,0.21,-51.2,-22.0,0.5
+2026-12-03 10:15:00-05:00,QQQ,CALL,669.17,666.42,674.68,retroceso a EMA9/VWAP y rebote; RSI 62; vol 1.3x; diario bull; SPY neutral,QQQ261203C00674000,0.54,,1,STOP_OPCION,2026-12-03T10:38-05:00,0.27,-50.0,-27.0,0.5
+2026-12-03 10:15:00-05:00,AMD,CALL,478.26,470.46,493.84,retroceso a EMA9/VWAP y rebote; RSI 70; vol 1.5x; diario neutral; SPY neutral,,,,,,,,,,
+2026-12-03 10:30:00-05:00,AAPL,PUT,345.44,347.31,341.69,retroceso a EMA9/VWAP y rechazo; RSI 33; vol 1.9x; diario bear; SPY neutral,,,,,,,,,,
