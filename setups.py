@@ -104,4 +104,37 @@ def nivel(day: pd.DataFrame, i: int, ctx: dict) -> Optional[tuple]:
     return None
 
 
-DETECTORS = {"orb": orb, "falsa": falsa, "agotamiento": agotamiento, "nivel": nivel}
+def giro(day: pd.DataFrame, i: int, ctx: dict) -> Optional[tuple]:
+    """V confirmada: después de una bajada (subida) fuerte, deja de hacer mínimos
+    (máximos) nuevos y rompe el techo (piso) de las últimas velas. Entra cerca del
+    fondo, pero sin adivinarlo: espera 2-10 velas de confirmación."""
+    datr = ctx.get("daily_atr")
+    if i < 8 or not datr:
+        return None
+    r = day.iloc[i]
+    win = day.iloc[max(0, i - 18):i + 1]
+    vol_ok = r.vol_avg > 0 and r.volume >= 1.0 * r.vol_avg
+    # V hacia arriba
+    jlow = int(win["low"].values.argmin())
+    bars_since = len(win) - 1 - jlow
+    bottom = float(win["low"].iloc[jlow])
+    top_before = float(day["high"].iloc[:i + 1 - bars_since].max())
+    if 2 <= bars_since <= 10 and (top_before - bottom) >= 0.6 * datr:
+        recent = day.iloc[i - 3:i]
+        if (r.close > recent["high"].max() and r.close > r.ema9 and r.close > r.open
+                and float(day["low"].iloc[i - bars_since + 1:i + 1].min()) > bottom and vol_ok):
+            return "CALL", bottom - 0.1 * r.atr, "giro confirmado desde el mínimo (V)"
+    # V hacia abajo
+    jhigh = int(win["high"].values.argmax())
+    bars_since = len(win) - 1 - jhigh
+    peak = float(win["high"].iloc[jhigh])
+    low_before = float(day["low"].iloc[:i + 1 - bars_since].min())
+    if 2 <= bars_since <= 10 and (peak - low_before) >= 0.6 * datr:
+        recent = day.iloc[i - 3:i]
+        if (r.close < recent["low"].min() and r.close < r.ema9 and r.close < r.open
+                and float(day["high"].iloc[i - bars_since + 1:i + 1].max()) < peak and vol_ok):
+            return "PUT", peak + 0.1 * r.atr, "giro confirmado desde el máximo (V invertida)"
+    return None
+
+
+DETECTORS = {"orb": orb, "falsa": falsa, "agotamiento": agotamiento, "nivel": nivel, "giro": giro}
