@@ -26,6 +26,10 @@ on:
         description: "Probar si las noticias dan ventaja (datos históricos)"
         type: boolean
         default: false
+      swing:
+        description: "Backtest de operaciones de varios días"
+        type: boolean
+        default: false
       noche:
         description: "Vigía nocturno de índices (futuros)"
         type: boolean
@@ -44,7 +48,7 @@ permissions:
 
 concurrency:
   # el backtest corre aparte para no esperar a que termine la sesión
-  group: agente-opciones-${{ inputs.noche && 'noche' || ((inputs.backtest || inputs.backtest_noticias) && 'backtest' || 'sesion') }}
+  group: agente-opciones-${{ inputs.noche && 'noche' || ((inputs.backtest || inputs.backtest_noticias || inputs.swing) && 'backtest' || 'sesion') }}
   cancel-in-progress: false
 
 jobs:
@@ -65,7 +69,7 @@ jobs:
           cache: pip
       - run: pip install -r requirements.txt
       - name: Prueba
-        if: github.event_name == 'workflow_dispatch' && !inputs.sesion && !inputs.noticias && !inputs.backtest && !inputs.backtest_noticias && !inputs.noche
+        if: github.event_name == 'workflow_dispatch' && !inputs.sesion && !inputs.noticias && !inputs.backtest && !inputs.backtest_noticias && !inputs.noche && !inputs.swing
         run: python test_strategy.py && python agent.py --once
       - name: Sesión de mercado
         if: (github.event_name == 'schedule' && github.event.schedule == '16,26,36,51 13,14 * * 1-5') || inputs.sesion
@@ -82,12 +86,15 @@ jobs:
       - name: Vigía nocturno
         if: inputs.noche
         run: python night.py --minutos ${{ inputs.minutos }}
+      - name: Backtest de varios días
+        if: inputs.swing
+        run: python swing_backtest.py --years 6
       - name: Guardar señales y chat
         if: always()
         run: |
           git config user.name "agente-opciones"
           git config user.email "agente@users.noreply.github.com"
-          for f in signals.csv chat_id.txt backtest_results.md backtest_trades.csv news_backtest_results.md news_backtest_trades.csv; do [ -f "$f" ] && git add -f "$f"; done
+          for f in signals.csv chat_id.txt backtest_results.md backtest_trades.csv news_backtest_results.md news_backtest_trades.csv swing_results.md swing_trades.csv; do [ -f "$f" ] && git add -f "$f"; done
           git diff --cached --quiet && exit 0
           git commit -m "Señales $(date -u +%F)"
           # si alguien cambió el código durante el día, trae esos cambios antes de guardar

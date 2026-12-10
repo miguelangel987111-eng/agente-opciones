@@ -333,7 +333,7 @@ def test_pullback_entry():
 def test_backtest_config():
     from agent import CONFIG as live
     from strategy import check_signal
-    assert live["cross_entries"] is False and live["pullback_entries"] is True
+    assert live["cross_entries"] is False and live["pullback_entries"] is False   # entradas del día apagadas
     assert live["start_time"] == "10:00" and live["last_entry_time"] == "11:00"
     print("config según backtest ok")
 
