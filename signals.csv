@@ -16,3 +16,6 @@ time,symbol,side,price,stop,target,reasons,contract,mid,delta,contracts,outcome,
 2026-12-08 10:10:00-05:00,AAPL,CALL,351.76,350.55,354.18,retroceso a EMA9/VWAP y rebote; RSI 67; vol 1.6x; diario bull; SPY neutral,,,,,STOP,2026-12-08T11:05-05:00,,,,
 2026-12-08 10:15:00-05:00,PLTR,CALL,184.7,181.03,192.05,retroceso a EMA9/VWAP y rebote; RSI 65; vol 1.1x; diario bull; SPY neutral,,,,,CIERRE,2026-12-09T10:00-05:00,,,,
 2026-12-08 10:55:00-05:00,SPY,PUT,720.04,721.86,716.4,retroceso a EMA9/VWAP y rechazo; RSI 40; vol 1.1x; diario bear; SPY neutral,SPY261208P00715000,0.51,,1,STOP_OPCION,2026-12-08T11:18-05:00,0.24,-52.9,-27.0,0.5
+2026-12-10 10:55:00-05:00,NVDA,PUT,127.11,129.37,122.59,retroceso a EMA9/VWAP y rechazo; RSI 32; vol 1.3x; diario bear; SPY bear,,,,,,,,,,
+2026-12-10 10:55:00-05:00,AMD,PUT,417.82,427.31,398.85,retroceso a EMA9/VWAP y rechazo; RSI 37; vol 1.1x; diario bear; SPY bear,,,,,,,,,,
+2026-12-10 10:55:00-05:00,CRWV,PUT,44.79,45.72,42.92,retroceso a EMA9/VWAP y rechazo; RSI 40; vol 1.0x; diario bear; SPY bear,CRWV261211P00042500,0.56,-0.25,1,STOP,2026-12-10T11:55-05:00,0.35,-37.5,-21.0,0.4
