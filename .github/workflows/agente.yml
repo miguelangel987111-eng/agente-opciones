@@ -94,7 +94,7 @@ jobs:
         run: |
           git config user.name "agente-opciones"
           git config user.email "agente@users.noreply.github.com"
-          for f in signals.csv chat_id.txt backtest_results.md backtest_trades.csv news_backtest_results.md news_backtest_trades.csv swing_results.md swing_trades.csv swing_options.csv; do [ -f "$f" ] && git add -f "$f"; done
+          for f in signals.csv chat_id.txt backtest_results.md backtest_trades.csv news_backtest_results.md news_backtest_trades.csv swing_results.md swing_trades.csv swing_options.csv swing_short.csv; do [ -f "$f" ] && git add -f "$f"; done
           git diff --cached --quiet && exit 0
           git commit -m "Señales $(date -u +%F)"
           # si alguien cambió el código durante el día, trae esos cambios antes de guardar
