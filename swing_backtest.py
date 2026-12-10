@@ -47,6 +47,7 @@ def indicators(d: pd.DataFrame) -> pd.DataFrame:
     prev = c.shift(1)
     tr = pd.concat([d["high"] - d["low"], (d["high"] - prev).abs(), (d["low"] - prev).abs()], axis=1).max(axis=1)
     d["atr"] = tr.rolling(14).mean()
+    d["hv20"] = np.log(c / c.shift(1)).rolling(20).std() * np.sqrt(252)
     d["hi20"] = d["high"].rolling(20).max().shift(1)
     d["lo20"] = d["low"].rolling(20).min().shift(1)
     d["lo10"] = d["low"].rolling(10).min().shift(1)
@@ -95,15 +96,16 @@ def simulate(d: pd.DataFrame, i: int, strat: str, side: int):
         b = d.iloc[k]
         # stop primero (conservador)
         if (side == 1 and b.low <= stop) or (side == -1 and b.high >= stop):
-            return {"R": -1.0, "dias": k - i, "salida": "STOP"}
+            return {"R": -1.0, "dias": k - i, "salida": "STOP", "entry": entry, "exit": stop}
         if target is not None and ((side == 1 and b.high >= target) or (side == -1 and b.low <= target)):
-            return {"R": 3 * atr / risk, "dias": k - i, "salida": "META"}
+            return {"R": 3 * atr / risk, "dias": k - i, "salida": "META", "entry": entry, "exit": target}
         if strat == "rsi2" and ((side == 1 and b.close > b.sma5) or (side == -1 and b.close < b.sma5)):
-            return {"R": side * (b.close - entry) / risk, "dias": k - i, "salida": "REGLA"}
+            return {"R": side * (b.close - entry) / risk, "dias": k - i, "salida": "REGLA", "entry": entry, "exit": b.close}
         if strat == "ruptura" and ((side == 1 and b.close < b.lo10) or (side == -1 and b.close > b.hi10)):
-            return {"R": side * (b.close - entry) / risk, "dias": k - i, "salida": "REGLA"}
+            return {"R": side * (b.close - entry) / risk, "dias": k - i, "salida": "REGLA", "entry": entry, "exit": b.close}
     last = d.iloc[min(i + max_days, len(d) - 1)]
-    return {"R": side * (last.close - entry) / risk, "dias": max_days, "salida": "TIEMPO"}
+    return {"R": side * (last.close - entry) / risk, "dias": max_days, "salida": "TIEMPO",
+            "entry": entry, "exit": last.close}
 
 
 def run(years: int) -> pd.DataFrame:
@@ -125,9 +127,60 @@ def run(years: int) -> pd.DataFrame:
                     continue
                 busy[strat] = i + res["dias"]
                 rows.append({"symbol": sym, "date": str(d.index[i].date()), "estrategia": strat,
+                             "hv20": float(d.iloc[i].hv20),
                              "lado": "CALL" if side == 1 else "PUT", **res,
                              "indice": sym in ("SPY", "QQQ", "IWM", "DIA", "XLF", "XLE", "XLK", "SMH")})
     return pd.DataFrame(rows)
+
+
+from math import erf, exp, log, sqrt
+
+
+def _N(x):
+    return 0.5 * (1 + erf(x / sqrt(2)))
+
+
+def bs_call(S, K, T, sigma, r=0.04):
+    if T <= 0:
+        return max(S - K, 0.0)
+    d1 = (log(S / K) + (r + 0.5 * sigma ** 2) * T) / (sigma * sqrt(T))
+    return S * _N(d1) - K * exp(-r * T) * _N(d1 - sigma * sqrt(T))
+
+
+def option_pnl(t: pd.DataFrame, dte: int = 45, spread_otm: float = 0.05, cost: float = 0.04) -> pd.DataFrame:
+    """Para cada operación CALL: rendimiento de un call ATM de `dte` días y de un spread
+    (compra ATM, vende +spread_otm). Volatilidad implícita ≈ 1.1 × la histórica de 20 días.
+    `cost` = lo que pierdes por el spread de compra/venta (4% del precio, ida y vuelta)."""
+    out = []
+    for r in t[t.lado == "CALL"].itertuples():
+        S0, S1 = r.entry, r.exit
+        iv = max(float(r.hv20) if r.hv20 == r.hv20 else 0.3, 0.12) * 1.1
+        T0, T1 = dte / 365, max(dte - r.dias * 7 / 5, 0) / 365
+        K1, K2 = round(S0, 0), round(S0 * (1 + spread_otm), 0)
+        c0, c1 = bs_call(S0, K1, T0, iv), bs_call(S1, K1, T1, iv)
+        s0 = c0 - bs_call(S0, K2, T0, iv)
+        s1 = c1 - bs_call(S1, K2, T1, iv)
+        out.append({"estrategia": r.estrategia, "date": r.date, "symbol": r.symbol,
+                    "call_ret": c1 / c0 - 1 - cost, "spread_ret": s1 / s0 - 1 - 2 * cost if s0 > 0 else np.nan,
+                    "call_cost": c0 * 100, "spread_cost": s0 * 100, "accion_ret": S1 / S0 - 1})
+    return pd.DataFrame(out)
+
+
+def summarize_options(o: pd.DataFrame) -> str:
+    L = ["", "## Con opciones de 45 días (solo CALL, aproximado con Black-Scholes)", "",
+         "Rendimiento promedio sobre lo que pagas por el contrato. Costo típico por contrato entre paréntesis.", "",
+         "| Estrategia | Ops | Acción (promedio) | Call 45d | % calls ganadoras | Spread +5% | % spreads ganadores | Peor racha de pérdidas seguidas (spread) |",
+         "|---|---|---|---|---|---|---|---|"]
+    for s, g in o.groupby("estrategia"):
+        losing = (g.spread_ret < 0).astype(int).values
+        worst, cur = 0, 0
+        for x in losing:
+            cur = cur + 1 if x else 0
+            worst = max(worst, cur)
+        L.append(f"| {s} | {len(g)} | {g.accion_ret.mean():+.1%} | {g.call_ret.mean():+.0%} (${g.call_cost.median():.0f}) | "
+                 f"{(g.call_ret > 0).mean():.0%} | {g.spread_ret.mean():+.0%} (${g.spread_cost.median():.0f}) | "
+                 f"{(g.spread_ret > 0).mean():.0%} | {worst} |")
+    return "\n".join(L)
 
 
 def summarize(t: pd.DataFrame, years: int) -> str:
@@ -168,7 +221,9 @@ if __name__ == "__main__":
     a = ap.parse_args()
     t = run(a.years)
     t.to_csv("swing_trades.csv", index=False)
-    md = summarize(t, a.years)
+    o = option_pnl(t)
+    o.to_csv("swing_options.csv", index=False)
+    md = summarize(t, a.years) + summarize_options(o)
     open("swing_results.md", "w").write(md)
     print(md)
     agent.send(telegram(t, a.years))
