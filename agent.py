@@ -56,7 +56,9 @@ CONFIG = {
 
     # Señal
     "cross_lookback": 2,
-    "pullback_entries": True,
+    # Dic 10: en vivo, 3 de 3 señales operables perdieron (−$84). Entradas del día APAGADAS;
+    # siguen noticias, vigía nocturno y briefs. Próximo: operaciones de varios días.
+    "pullback_entries": False,
     "cross_entries": False,      # el cruce perdió en el backtest (-0.06R): apagado
     "stretch_filter": False,     # en el backtest el retroceso 'estirado' NO salió peor: apagado    # entradas en retroceso ("segunda ola"): menos tarde que el cruce
     "pullback_vol_mult": 1.0,
