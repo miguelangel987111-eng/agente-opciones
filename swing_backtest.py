@@ -183,6 +183,68 @@ def summarize_options(o: pd.DataFrame) -> str:
     return "\n".join(L)
 
 
+HOLDS = {2: 7, 3: 7, 5: 14}          # días que aguantas -> días al vencimiento del boleto
+
+
+def run_short_holds(years: int) -> pd.DataFrame:
+    """Mismas señales CALL, pero saliendo a los 2, 3 o 5 días (o antes si toca el stop de 2 ATR).
+    Para cada una: rendimiento de la acción, de un call ATM y de un spread +3% con vencimiento corto."""
+    from alpaca.data.timeframe import TimeFrame
+    stock_c, _, _ = agent.clients()
+    syms = list(dict.fromkeys(agent.CONFIG["watchlist"] + EXTRA))
+    start = datetime.now(NY) - timedelta(days=365 * years + 300)
+    data = fetch(stock_c, syms, TimeFrame.Day, start)
+    rows = []
+    for sym, raw in data.items():
+        d = indicators(raw)
+        for i in range(201, len(d) - 7):
+            sigs = [s for s, side in signals(d, i) if side == 1]
+            if not sigs:
+                continue
+            e = d.iloc[i + 1]
+            S0, atr = float(e.open), float(d.iloc[i].atr)
+            stop = S0 - 2 * atr
+            iv = max(float(d.iloc[i].hv20) if d.iloc[i].hv20 == d.iloc[i].hv20 else 0.3, 0.12) * 1.1
+            for hold, dte in HOLDS.items():
+                S1, days = None, hold
+                for k in range(i + 1, i + 1 + hold):
+                    if d.iloc[k].low <= stop:
+                        S1, days = stop, k - i
+                        break
+                if S1 is None:
+                    S1 = float(d.iloc[i + hold].close)
+                T0, T1 = dte / 365, max(dte - days * 7 / 5, 0.5) / 365
+                K1, K2 = round(S0, 0), round(S0 * 1.03, 0)
+                c0, c1 = bs_call(S0, K1, T0, iv), bs_call(S1, K1, T1, iv)
+                s0 = c0 - bs_call(S0, K2, T0, iv)
+                s1 = c1 - bs_call(S1, K2, T1, iv)
+                for strat in sigs:
+                    rows.append({"symbol": sym, "date": str(d.index[i].date()), "estrategia": strat,
+                                 "hold": hold, "accion_ret": S1 / S0 - 1,
+                                 "call_ret": c1 / c0 - 1 - 0.06, "call_cost": c0 * 100,
+                                 "spread_ret": (s1 / s0 - 1 - 0.10) if s0 > 0.05 else np.nan,
+                                 "spread_cost": s0 * 100})
+    return pd.DataFrame(rows)
+
+
+def summarize_short(h: pd.DataFrame) -> str:
+    L = ["", "## Operaciones CORTAS: salir a los 2, 3 o 5 días (solo CALL)", "",
+         "Boletos de 7 días (para 2-3 días) y de 14 días (para 5 días). Incluye costo de entrar y salir.",
+         "'Por $100 arriesgados' = cuánto ganarías en promedio por cada $100 que pones en el boleto.", "",
+         "| Estrategia | Días | Ops | Acción prom. | Call: prom. | Call: % gana | Costo call | Spread: prom. | Spread: % gana | Costo spread | Mitad 1 / 2 (spread) |",
+         "|---|---|---|---|---|---|---|---|---|---|---|"]
+    if h.empty:
+        return "\n".join(L + ["(sin datos)"])
+    dates = sorted(h.date.unique()); cut = dates[len(dates) // 2]
+    for (s, hold), g in h.groupby(["estrategia", "hold"]):
+        h1, h2 = g[g.date < cut], g[g.date >= cut]
+        L.append(f"| {s} | {hold} | {len(g)} | {g.accion_ret.mean():+.2%} | {g.call_ret.mean():+.0%} | "
+                 f"{(g.call_ret > 0).mean():.0%} | ${g.call_cost.median():.0f} | {g.spread_ret.mean():+.0%} | "
+                 f"{(g.spread_ret > 0).mean():.0%} | ${g.spread_cost.median():.0f} | "
+                 f"{h1.spread_ret.mean():+.0%} / {h2.spread_ret.mean():+.0%} |")
+    return "\n".join(L)
+
+
 def summarize(t: pd.DataFrame, years: int) -> str:
     L = [f"# Backtest de varios días ({years} años, velas diarias)", "",
          "Señal al cierre, entrada a la apertura del día siguiente. R = ganancia en unidades de riesgo.",
@@ -223,7 +285,9 @@ if __name__ == "__main__":
     t.to_csv("swing_trades.csv", index=False)
     o = option_pnl(t)
     o.to_csv("swing_options.csv", index=False)
-    md = summarize(t, a.years) + summarize_options(o)
+    h = run_short_holds(a.years)
+    h.to_csv("swing_short.csv", index=False)
+    md = summarize(t, a.years) + summarize_options(o) + summarize_short(h)
     open("swing_results.md", "w").write(md)
     print(md)
     agent.send(telegram(t, a.years))
